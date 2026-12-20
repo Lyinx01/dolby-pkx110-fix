@@ -80,6 +80,6 @@ while IFS="$tab" read -r source target stock ours label; do
 done < "$P/vintf.tsv"
 echo "$boot" > "$P/bound.new" && mv -f "$P/bound.new" "$P/bound" && sync
 [ "$(cat "$P/bound" 2>/dev/null)" = "$boot" ] || { rm -f "$P/bound"; undo '无法记录替换结果'; }
-# Hybrid Mount 可能覆盖上层目录。保留只读副本到 gate 检查完成。
+# 元模块可能覆盖上层目录。保留只读副本到 gate 检查完成。
 rm -f "$P/bound.tmp"
 echo "ACTIVE $(cat /proc/uptime)"

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# 在 Hybrid Mount 扫描模块前检查本次开机是否允许挂载。
+# 在元模块（Hybrid Mount / NoMount / 其他）加载模块文件前检查本次开机是否允许挂载。
 M=${0%/*}
 . "$M/common.sh"
 R="$M/.runtime"
@@ -18,7 +18,7 @@ refuse() {
     echo "REFUSE $1"
     exit 0
 }
-problem=$(hybrid_problem)
+problem=$(meta_problem)
 [ -z "$problem" ] || refuse "$problem"
 # 文件标签决定杜比进程能否读取，每次加载前重设一遍
 tab=$(printf '\t')

@@ -11,8 +11,10 @@ M="$MODPATH"
 [ ! -d "/data/adb/modules/$OLD_ID" ] || abort '请先卸载原来的杜比模块并重启'
 [ ! -d "/data/adb/modules/$TEST_ID" ] || abort '请先卸载之前的测试版（dolby_pjz110_nm）并重启'
 [ ! -d "/data/adb/modules/$UPSTREAM_ID" ] || abort '请先卸载 PJZ110 版并重启'
-problem=$(hybrid_problem)
-[ -z "$problem" ] || abort "Hybrid Mount 不可用：$problem"
+kind=$(meta_kind)
+name=$(meta_name)
+problem=$(meta_problem)
+[ -z "$problem" ] || abort "$name 不可用：$problem"
 [ -d /metadata ] || abort '没有 /metadata 分区'
 
 sha() { set -- $(sha256sum "$1" 2>/dev/null); echo "$1"; }
@@ -77,7 +79,8 @@ touch "$MODPATH/skip_mount"
 [ ! -d "/data/adb/modules/$ID/.runtime" ] || cp -a "/data/adb/modules/$ID/.runtime" "$MODPATH/"
 rm -f "$MODPATH/.runtime/player.off"
 
-ui_print '- 已适配 PKX110 当前系统和 Hybrid Mount'
+ui_print "- 已适配 PKX110 当前系统和 $name"
+[ "$kind" != other ] || ui_print '- 通用元模块模式：依赖元模块挂载 system/ 文件，开机前逐文件校验'
 ui_print '- 开机失败一次，下次会自动停用'
 ui_print '- 系统更新后会自动停用，重新安装即可'
 ui_print '- 重启后约 2 分钟，可点“操作”查看状态'
