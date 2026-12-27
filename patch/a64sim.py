@@ -204,7 +204,7 @@ class Cpu:
         pc = start
         while pc != RET:
             s.steps += 1
-            assert s.steps < 200000, '跑太久'
+            assert s.steps < 2000000, '跑太久'
             if pc in s.stubs:          # 直接跳（尾调用）到库里原有的函数
                 r = s.stubs[pc](s)
                 for i in range(0, 19):
@@ -249,8 +249,8 @@ class Cpu:
                 else:
                     r = (s64(val << (64 - w)) >> (64 - w + n))
                 s.p(a[0], r & mask)
-            elif op in ('sxth', 'sxtb', 'uxth', 'uxtb'):
-                bits = 16 if op.endswith('h') else 8
+            elif op in ('sxtw', 'sxth', 'sxtb', 'uxth', 'uxtb'):
+                bits = 32 if op == 'sxtw' else (16 if op.endswith('h') else 8)
                 v = s.g(a[1]) & ((1 << bits) - 1)
                 if op.startswith('s') and (v >> (bits - 1)):
                     v -= 1 << bits
@@ -332,12 +332,12 @@ class Cpu:
                 else:
                     f = imm(a[2])
                     s.N, s.Z, s.C, s.V = f >> 3 & 1, f >> 2 & 1, f >> 1 & 1, f & 1
-            elif op in ('ldr', 'ldrb', 'ldrh', 'ldrsb', 'ldrsh', 'ldrsw', 'ldur', 'ldurb', 'ldurh', 'str', 'strb', 'strh', 'stur', 'sturb', 'sturh'):
-                n = {'b': 1, 'h': 2}.get(op[-1], 4 if op == 'ldrsw' else (8 if a[0][0] == 'x' else 4))
+            elif op in ('ldr', 'ldrb', 'ldrh', 'ldrsb', 'ldrsh', 'ldrsw', 'ldur', 'ldurb', 'ldurh', 'ldursb', 'ldursh', 'ldursw', 'str', 'strb', 'strh', 'stur', 'sturb', 'sturh'):
+                n = {'b': 1, 'h': 2}.get(op[-1], 4 if op in ('ldrsw', 'ldursw') else (8 if a[0][0] == 'x' else 4))
                 ad, wb = s.addr(a[1], a[2] if len(a) > 2 else None)
                 if op.startswith('ld'):
                     v = s.rd(ad, n)
-                    if op in ('ldrsb', 'ldrsh', 'ldrsw'):
+                    if op in ('ldrsb', 'ldrsh', 'ldrsw', 'ldursb', 'ldursh', 'ldursw'):
                         sh = 64 - 8 * n
                         v = s64(v << sh) >> sh
                     s.p(a[0], v & mask)

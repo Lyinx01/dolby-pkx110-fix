@@ -35,6 +35,9 @@ extern LOCAL int log_print(int prio, const char *tag, const char *fmt, ...);
 #define MAX_CH     12
 #define MAX_SAMP   4096
 #define CTX_MAGIC  0x44445031u   /* 'DDP1' */
+#define LIM_D      24            /* 0.5 ms 前瞻/延迟（48 kHz） */
+#define LIM_MAX    27853         /* 峰值门限 0.85 FS，留 ~1.4 dB 余量避免破音 */
+#define LIM_ONE    65536         /* Q16 增益 1.0 */
 
 struct ddp_ctx {
     uint32_t magic;          /* CTX_MAGIC：校验扩展 .bss 已初始化 */
@@ -46,9 +49,13 @@ struct ddp_ctx {
     int64_t  vb_lp_z[2];     /* 110 Hz 低通，取低频基波 */
     int64_t  vb_hp_z[2];     /* 90 Hz 高通，去整流后的直流与次低频 */
     int64_t  vb_lp2_z[2];    /* 650 Hz 低通，去掉高频毛刺 */
+    int32_t  lim_g;          /* Q16 当前限幅增益 */
+    int32_t  lim_idx;
+    int32_t  lim_pk[LIM_D];  /* 每个延迟格最近一次样本的峰值（不含 LFE） */
+    int32_t  lim_buf[LIM_D][MAX_CH]; /* 延迟样本（EQ + 虚拟低频后的 32 位值） */
 };
 
-typedef char ddp_ctx_size_check[(sizeof(struct ddp_ctx) <= 0x3c0) ? 1 : -1];
+typedef char ddp_ctx_size_check[(sizeof(struct ddp_ctx) <= 0xf00) ? 1 : -1];
 
 /*
  * 状态区由 hook_ddp.ld 的 .bss.ctx 固定在原库 .bss 末尾 0x2cc0c0。
@@ -104,6 +111,11 @@ static inline int32_t clamp16(int32_t v)
     return v;
 }
 
+static inline int32_t iabs32(int32_t v)
+{
+    return v < 0 ? -v : v;
+}
+
 /* 48 kHz 双级 Q28 Biquad，与 hook_ac4.c 的 AC4_TUNE 完全相同（[b0,b1,b2,-a1,-a2]） */
 static const int32_t tune_bq[3][2][5] = {
     {
@@ -145,6 +157,7 @@ static void reset_filters(struct ddp_ctx *ctx)
     size_t n = sizeof(struct ddp_ctx) - offsetof(struct ddp_ctx, eq_z);
     while (n--)
         *p++ = 0;
+    ctx->lim_g = LIM_ONE;
 }
 
 static void process_pcm(struct ddp_ctx *ctx, int16_t *pcm, uint32_t ns, uint32_t ch, uint32_t mode)
@@ -158,29 +171,32 @@ static void process_pcm(struct ddp_ctx *ctx, int16_t *pcm, uint32_t ns, uint32_t
 
     for (uint32_t s = 0; s < ns; s++) {
         int16_t *frame = pcm + (size_t)s * ch;
-        int32_t eqv[MAX_CH];
+        int16_t in[MAX_CH];
+        int32_t ov[MAX_CH];
+        for (uint32_t c = 0; c < ch; c++)
+            in[c] = frame[c];
 
-        /* 1) 响度/音色：每声道独立两级 Biquad；LFE 保持原样，避免低频被叠到过载 */
+        /* 1) 响度/音色：每声道独立两级 Biquad，保持线性不过早削波；LFE 原样 */
         for (uint32_t c = 0; c < ch; c++) {
             if ((int)c == lfe) {
-                eqv[c] = frame[c];
+                ov[c] = in[c];
                 continue;
             }
-            int64_t x = (int64_t)frame[c] * 4096;
+            int64_t x = (int64_t)in[c] * 4096;
             int64_t *z = ctx->eq_z[c][0];
             const int32_t *co = bq0;
             for (int st = 0; st < 2; st++, z += 2, co += 5)
                 x = bq_run(z, co, x);
-            eqv[c] = (int32_t)((x + 2048) >> 12);
+            ov[c] = (int32_t)((x + 2048) >> 12);
         }
 
-        /* 2) 虚拟低频：前左右（多声道再加 LFE 一半）→ 低通取基波 → 软削波 + 整流 → 高通去直流 → 低通去毛刺 */
-        int32_t e0 = soft_limit(eqv[0]);
-        int32_t e1 = ch > 1 ? soft_limit(eqv[1]) : e0;
+        /* 2) 虚拟低频：用均衡前的原始前左右（多声道再加一半 LFE）取基波，
+           不把 EQ 的高增益先推进软削波，避免谐波过载发破 */
+        int32_t e0 = in[0];
+        int32_t e1 = ch > 1 ? in[1] : e0;
         int32_t src = clamp16((e0 + e1) >> 1);
         if (lfe >= 0)
-            src = clamp16(src + (soft_limit(eqv[lfe]) >> 1));
-
+            src = clamp16(src + (in[lfe] >> 1));
         int64_t y = bq_run(ctx->vb_lp_z, vb_lp_bq, (int64_t)src * 4096);
         int32_t b = clamp16((int32_t)(y >> 12));
         int32_t d = soft_limit((int32_t)(((int64_t)b * drive) >> 8));
@@ -190,15 +206,50 @@ static void process_pcm(struct ddp_ctx *ctx, int16_t *pcm, uint32_t ns, uint32_t
         y = bq_run(ctx->vb_lp2_z, vb_lp2_bq, (int64_t)h * 4096);
         int32_t h2 = clamp16((int32_t)(y >> 12));
         int32_t add = (int32_t)(((int64_t)h2 * mix) >> 8);
+        if (ch > 0) ov[0] += add;
+        if (ch > 1) ov[1] += add;
 
-        /* 3) 混回前左右（相同谐波，保持声像），最后软限幅 */
+        /* 3) 前瞻限幅：环形缓冲延迟 LIM_D-1 个样本，取整段窗口峰值算目标增益；
+           增益比峰值输出提前约 0.5 ms 下落（快起），峰值过后约 21 ms 平滑恢复（慢放），
+           用增益包络代替对波形直接削顶，避免持续破音 */
+        int idx = ctx->lim_idx;
+        int32_t pk = 0;
         for (uint32_t c = 0; c < ch; c++) {
+            ctx->lim_buf[idx][c] = ov[c];
+            if ((int)c != lfe) {
+                int32_t a = iabs32(ov[c]);
+                if (a > pk) pk = a;
+            }
+        }
+        ctx->lim_pk[idx] = pk;
+        if (++idx >= LIM_D) idx = 0;
+        ctx->lim_idx = idx;
+
+        int32_t wmax = 0;
+        for (int i = 0; i < LIM_D; i++) {
+            int32_t a = ctx->lim_pk[i];
+            if (a > wmax) wmax = a;
+        }
+        int32_t tgt = LIM_ONE;
+        if (wmax > LIM_MAX)
+            tgt = (int32_t)(((int64_t)LIM_MAX * LIM_ONE) / wmax);
+        int32_t g = ctx->lim_g;
+        if (tgt < g) {
+            g -= (g - tgt + 3) >> 2;     /* 约 4 样本时间常数；23 样本前瞻内压到目标 */
+            if (g < tgt) g = tgt;
+        } else if (g < LIM_ONE) {
+            g += (LIM_ONE - g + 1023) >> 10;
+            if (g > LIM_ONE) g = LIM_ONE;
+        }
+        ctx->lim_g = g;
+
+        /* 4) 输出缓冲里最老的样本（约 0.5 ms 延迟）；LFE 原样不缩放 */
+        for (uint32_t c = 0; c < ch; c++) {
+            int32_t v = ctx->lim_buf[idx][c];
             if ((int)c == lfe)
-                continue;               /* LFE 不参与均衡也不软限幅，原样保留 */
-            int32_t v = eqv[c];
-            if (c == 0 || c == 1)
-                v += add;
-            frame[c] = soft_limit(v);
+                frame[c] = (int16_t)v;
+            else
+                frame[c] = (int16_t)clamp16((int32_t)(((int64_t)v * g) >> 16));
         }
     }
 }

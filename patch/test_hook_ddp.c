@@ -97,14 +97,17 @@ int main(void) {
     setup(self, client, pcm, 6, 240);
     ddp_body(self);
     int lfe_diff = 0, front_diff = 0;
-    for (int i = 0; i < 240; i++) {
+    for (int i = LIM_D - 1; i < 240; i++) {
         for (int c = 0; c < 6; c++) {
-            if (c == 3) { if (pcm[i*6+c] != orig6[i*6+c]) lfe_diff++; }
-            else if (c == 0) { if (pcm[i*6+c] != orig6[i*6+c]) front_diff++; }
+            if (c == 3) { if (pcm[i*6+c] != orig6[(i-(LIM_D-1))*6+c]) lfe_diff++; }
+            else if (c == 0) { if (pcm[i*6+c] != orig6[(i-(LIM_D-1))*6+c]) front_diff++; }
         }
     }
     CHECK(front_diff > 100, "6ch front processed");
-    CHECK(lfe_diff == 0, "6ch LFE untouched even at full scale");
+    CHECK(lfe_diff == 0, "6ch LFE untouched but delayed by lookahead");
+    int first_lfe_zero = 1;
+    for (int i = 0; i < LIM_D - 1; i++) if (pcm[i*6+3] != 0) first_lfe_zero = 0;
+    CHECK(first_lfe_zero, "lookahead ring starts with silence");
 
     // 7. invalid ch / ns / null pointer skipped
     dirty_ctx(); strcpy(prop_tune, "2");
@@ -135,6 +138,40 @@ int main(void) {
         for (int i = 0; i < 1536*2; i++) if (!is_finite_i16(frame[i])) { fails++; printf("FAIL overflow sample\n"); goto done; }
     }
     CHECK(1, "200 frames stable");
+
+    // 10. 前瞻限幅：满幅正弦加 +9dB EQ 不再削平顶，输出峰值被包络压到 0.85FS 附近
+    dirty_ctx(); strcpy(prop_tune, "3"); strcpy(prop_spat, "3");
+    const int LN = 4096;
+    for (int i = 0; i < LN; i++) {
+        int16_t s = (int16_t)(32767 * sin(2 * M_PI * 1000 * i / 48000));
+        pcm[2*i] = s; pcm[2*i+1] = s;
+    }
+    setup(self, client, pcm, 2, LN);
+    ddp_body(self);
+    int lpeak = 0, flat = 0;
+    for (int i = 0; i < LN; i++) {
+        for (int c = 0; c < 2; c++) {
+            int v = pcm[2*i+c];
+            if (abs(v) > lpeak) lpeak = abs(v);
+            if (v >= 32767 || v <= -32768) flat++;
+        }
+    }
+    CHECK(flat == 0, "limiter prevents hard-clipped flat tops");
+    CHECK(lpeak <= 28200, "limiter peak held near 0.85FS");
+    CHECK(g_ctx.lim_g < LIM_ONE && g_ctx.lim_g > 0, "limiter gain reduced for loud input");
+
+    // 11. 小信号默认不压：限幅增益回到 1.0 附近，EQ 增益完整生效
+    dirty_ctx(); strcpy(prop_tune, "3");
+    for (int i = 0; i < 2048; i++) {
+        int16_t s = (int16_t)(500 * sin(2 * M_PI * 1000 * i / 48000));
+        pcm[2*i] = s; pcm[2*i+1] = s;
+    }
+    setup(self, client, pcm, 2, 2048);
+    ddp_body(self);
+    CHECK(g_ctx.lim_g == LIM_ONE, "quiet signal keeps unity limiter gain");
+    int qpeak = 0;
+    for (int i = 0; i < 4096; i++) { int v = abs(pcm[i]); if (v > qpeak) qpeak = v; }
+    CHECK(qpeak > 1000, "quiet signal still receives EQ gain");
 done:
     printf("%d/%d passed\n", total - fails, total);
     return fails ? 1 : 0;

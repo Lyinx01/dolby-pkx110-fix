@@ -13,6 +13,8 @@ IN_ZIP = 'system/system_ext/lib64/libcodec2_soft_ddpdec_dolby.so'
 AT = 0x2c0200
 ERR = 0x2ad8a4
 MAGIC = 0x44445031
+# 主循环前瞻/限幅环形缓冲延迟 LIM_D-1 = 23 个样本（约 0.48 ms）
+LAG = 23
 # 真机上库被 mmap 到高地址（tombstone 实测 base = PC 0x75f015d2b4 - 0x2c02b4）；
 # 仿真必须带非零 load_bias，否则会漏掉“整数常量绝对寻址 0x2cc0c0”这类在真机必崩的 bug。
 BIAS = 0x75f0131000
@@ -110,7 +112,7 @@ assert len(logs) >= 2, ('logs', len(logs))
 assert out != pcm1, 'processed'
 vals = struct.unpack('<%dh' % N, out)
 peak = max(abs(v) for v in vals)
-assert peak <= 32767
+assert peak <= 28000, peak
 print('spatial tune=2 ch1: changed, peak', peak, 'logs', len(logs), 'steps', s.steps)
 
 # LFE 满幅应原样保留
@@ -124,10 +126,13 @@ pcm6 = b''.join(samps)
 out, magic, mode, active, ctx, s = run_case('3', '3', 6, N2, pcm6)
 assert magic == MAGIC
 for i in range(N2):
-    orig_lfe = struct.unpack_from('<h', pcm6, (i*6+3)*2)[0]
     new_lfe = struct.unpack_from('<h', out, (i*6+3)*2)[0]
-    assert orig_lfe == new_lfe, ('LFE changed', i, orig_lfe, new_lfe)
-front_changed = any(out[i*12:(i*12+4)] != pcm6[i*12:(i*12+4)] for i in range(N2))
+    if i < LAG:
+        assert new_lfe == 0, ('LFE initial delay should be silent', i, new_lfe)
+    else:
+        orig_lfe = struct.unpack_from('<h', pcm6, ((i-LAG)*6+3)*2)[0]
+        assert orig_lfe == new_lfe, ('LFE changed', i, orig_lfe, new_lfe)
+front_changed = any(out[i*12:(i*12+4)] != pcm6[(i-LAG)*12:(i-LAG)*12+4] for i in range(LAG, N2))
 assert front_changed
 print('ch6 tune=3: LFE untouched, fronts changed, steps', s.steps)
 

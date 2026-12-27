@@ -1,5 +1,12 @@
 # 更新修复日志
 
+## PKX110 1.3.11-pkx110（2026-12-27，修复开启补偿后破音：加入 0.5 ms 前瞻增益限幅）
+
+- 用户反馈 1.3.10 补偿能正常跑但开启后破音。原因：E-AC3 外放补偿套用的 EQ 是给 AC-4 IMS（Atmos -18 LUFS 的安静双耳信号，峰值有大量余量）设计的 +6 / +7.5 / +9 dB 响度增益 + 低架；E-AC3 解码输出本身已接近满幅，+7~+11 dB 后整段峰值远超 0.85 FS，原来直接对每个采样做无记忆软限幅，波形顶部被压平，听感就是持续破音；同时虚拟低频从已削波的 EQ 输出取样，进一步制造大量谐波。
+- 修复（`patch/hook_ddp.c`）：把最终软限幅换成 **24 样本（0.5 ms）前瞻 + 环形延迟的增益包络限幅**——先看未来 0.5 ms 的峰值算目标增益（门限 0.85 FS = 27853），起控时间常数约 4 样本保证峰值输出前压到位，释放约 21 ms 避免抽吸；用连续增益缩放代替直接削平波形，LFE 继续原样不缩放；虚拟低频改从均衡前的原始前左右/半 LFE 取样，不再把 EQ 大增益推进软削波；全声道统一延迟 LIM_D-1=23 样本（约 0.48 ms）保持对齐，切档/换声道清空状态后增益恢复 1.0。状态区扩到 0x6b8 字节（含环形缓冲，仍在 0x2cc0c0..0x2cd000 内）。
+- 配套：`hook_ddp.ld`/`build.py` 的 LOAD #7 memsz 扩到 0x1000、`.bss` sh_size 扩到 0xf80；`patch/out/hook_ddp.bin` 1760 字节，sha256 `4f67f5c6036dfcd1b7338f1be74300a9452511b0d7971734a05c7cc50b36de06`；补丁库哈希 `89edbc2b...bfbdd`；`module.prop` 升至 `1.3.11-pkx110` / `versionCode 136`。
+- 测试：`patch/test_hook_ddp.c` 扩到 29 项（含满幅 1 kHz +9 dB 档不出现削平顶、输出峰值 ≤28200、安静信号限幅增益保持 1.0 且 EQ 正常、6 声道 LFE 延迟后仍逐样本一致）；`patch/run_hook_ddp.py` AArch64 仿真带真机 `load_bias=0x75f0131000` 通过；`a64sim.py` 补 `ldursh/ldursw/sxtw` 指令与步数上限；`tests/simulate.sh`、`tests/test_hot_reload.sh`、`tests/test_audioinfo.py` 通过。README、docs 同步。
+
 ## PKX110 1.3.10-pkx110（2026-12-27，修复开启 E-AC3 补偿仍崩溃：状态区 load_bias 相对寻址）
 
 - 根据实机 tombstone 定位到 1.3.8/1.3.9 开启补偿后崩溃的真正原因：`dolbycodecservice`（线程 `by.eac3.decoder`）`SIGSEGV (SEGV_MAPERR)` 读取地址 `0x2cc0c0`，`pc=0x75f015d2b4`（库基址 `0x75f0131000` + `0x2c02b4`）。hook 用整数常量 `(struct ddp_ctx *)0x2cc0c0u` 访问状态区，编译器生成了 `movz/movk` 绝对地址，库被加载到高地址后直接读低地址 `0x2cc0c0` 必崩；关闭补偿时 1.3.9 完全绕开状态区所以不崩。
