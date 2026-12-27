@@ -1,6 +1,6 @@
 id=dolby_pkx110_fix
 name=杜比全景+解码器（PKX110 / 17.0.2.300 / 多元模块版）
-version=1.3.12-pkx110
-versionCode=137
+version=1.3.13-pkx110
+versionCode=138
 author=科比（原模块）；Andrea-lyz（fix）；PKX110 17.0.2.300 / 元模块适配 / 合并上游 1.3.4 / NoMount 热重载 / E-AC3 外放补偿
 description=杜比音效和解码。适用于 PKX110、Android 17（已验证 17.0.2.300），支持 Hybrid Mount 6.2.6+、NoMount 2.3.1+ 及其他 KernelSU 元模块；NoMount 下保护触发后可在“执行”里热重载；E-AC3 扬声器空间音频可加虚拟低频/响度补偿（杜比 App 高级设置可实时开关）。

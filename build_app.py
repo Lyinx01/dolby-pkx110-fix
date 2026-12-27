@@ -11,7 +11,7 @@
   主页轮播    ProfileCarousel 跟上当前音效（CarouselSync），滚动重建时不再把旧页写回去
   均衡器曲线  长按控制点后才能拖，上下滑页面时不误拖
   头部追踪    NavigationKt / FloatingNavToolbarKt 接入第 4 页“追踪”（HeadTrackNav）
-  版本号      5 -> 13（签名换了，系统靠更高的版本号才会换掉旧的）
+  版本号      5 -> 27（签名换了，系统靠更高的版本号才会换掉旧的）
 """
 import glob, hashlib, os, re, shutil, struct, subprocess, sys, zipfile
 from pathlib import Path
@@ -48,8 +48,8 @@ KOTLIN = os.environ.get('KOTLIN_STDLIB') or next(iter(sorted(glob.glob(
     r'F:\caches\gradle\caches\modules-2\files-2.1\org.jetbrains.kotlin\kotlin-stdlib\2.3.*\*\kotlin-stdlib-2.3.*.jar'))), '')
 SRC_SHA = '3db88da3fb7c031f1897ca5bd636d9113e9f9194cb59a2e02663d596053994cd'
 SRC_IN_ZIP = 'system/system_ext/priv-app/LunarisDolby/LunarisDolby.apk'
-OLD_NAME, NEW_NAME = 'AlphaDroid-port-3.1.3-20260818', 'AlphaDroid-port-3.1.3-20261209'
-OLD_CODE, NEW_CODE = 5, 25
+OLD_NAME, NEW_NAME = 'AlphaDroid-port-3.1.3-20260818', 'AlphaDroid-port-3.1.3-20261227'
+OLD_CODE, NEW_CODE = 5, 27
 SVC = 'Lorg/lunaris/dolby/service/DolbyEffectService'
 INFO = 'Lorg/lunaris/dolby/info/AudioInfo'
 HTNAV = 'Lorg/lunaris/dolby/headtrack/HeadTrackNav'

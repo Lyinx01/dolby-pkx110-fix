@@ -33,9 +33,10 @@ import kotlin.jvm.functions.Function3;
 import org.lunaris.dolby.ui.components.ModernComponentsKt;
 
 /**
- * 杜比 App「高级」页里的 E-AC3 外放空间音频补偿卡片（模块 1.3.8+）：
+ * 杜比 App「高级」页里的 E-AC3 外放空间音频补偿卡片（模块 1.3.8+，文案同步 1.3.12 的 -4 dB 响度回调）：
  *   开关：开 = 给 E-AC3 加虚拟低频和响度/音色补偿（仅在系统空间音频用扬声器处理时生效），关 = 原声；
- *   4 档：关闭 / 1 清澈 / 2 贴近杜比 / 3 高响厚实，播放中约 0.5 秒生效。
+ *   4 档：关闭 / 1 清澈（约 +2 dB）/ 2 贴近杜比（约 +3.5 dB）/ 3 高响厚实（约 +5 dB），
+ *   统一使用 0.5 ms 前瞻增益限幅，播放中即时生效。
  * 通过 audioinfo 后台小程序即时 setprop debug.mio.dolby.ddptune，并同步写入模块 config.conf 的 DDP_TUNE。
  */
 public final class DdpSettingsRow {
@@ -119,13 +120,13 @@ public final class DdpSettingsRow {
         String s;
         switch (mode) {
             case 1:
-                s = zh ? "清澈：+6 dB 响度，轻度虚拟低频" : "Clear: +6 dB loudness, light virtual bass";
+                s = zh ? "清澈：约 +2 dB 响度，轻度虚拟低频" : "Clear: ~+2 dB loudness, light virtual bass";
                 break;
             case 2:
-                s = zh ? "贴近杜比（推荐）：+7.5 dB 响度，中等虚拟低频" : "Dolby-like (default): +7.5 dB, medium virtual bass";
+                s = zh ? "贴近杜比（推荐）：约 +3.5 dB 响度，中等虚拟低频，0.5 ms 前瞻限幅" : "Dolby-like (default): ~+3.5 dB, medium virtual bass, 0.5 ms look-ahead limiter";
                 break;
             case 3:
-                s = zh ? "高响厚实：+9 dB 响度，强虚拟低频（软限幅）" : "Rich: +9 dB loudness, strong virtual bass (soft-limited)";
+                s = zh ? "高响厚实：约 +5 dB 响度，强虚拟低频，前瞻限幅不破音" : "Rich: ~+5 dB loudness, strong virtual bass, look-ahead limited";
                 break;
             default:
                 s = zh ? "关闭：原声直通，不做额外补偿" : "Off: raw passthrough";
@@ -207,7 +208,7 @@ public final class DdpSettingsRow {
             track.setBackground(trackBg);
 
             String[] labels = zh
-                    ? new String[]{"关闭", "1 清澈", "2 杜比", "3 浓郁"}
+                    ? new String[]{"关闭", "1 清澈", "2 贴近", "3 厚实"}
                     : new String[]{"Off", "1 Clear", "2 Dolby", "3 Rich"};
             for (int i = 0; i < 4; i++) {
                 boolean active = (i == selected);

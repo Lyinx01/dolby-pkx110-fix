@@ -1,5 +1,11 @@
 # 更新修复日志
 
+## PKX110 1.3.13-pkx110（2026-12-27，同步杜比 App 的 E-AC3 设置文案并重编 APK）
+
+- 杜比 App「高级」页的 E-AC3 外放空间音频补偿卡片文案同步到 1.3.11/1.3.12 的算法：档位 1「约 +2 dB 响度，轻度虚拟低频」、档位 2「约 +3.5 dB 响度，中等虚拟低频，0.5 ms 前瞻限幅」、档位 3「约 +5 dB 响度，强虚拟低频，前瞻限幅不破音」，去掉了旧的 +6 / +7.5 / +9 dB 与「软限幅」说法；档位按钮标签改为「关闭 / 1 清澈 / 2 贴近 / 3 厚实」，注释里的「约 0.5 秒生效」改为即时生效。AC-4 IMS 卡片文案与调音未动。
+- 重编 `app/out/LunarisDolby.apk`（versionCode `27` / `AlphaDroid-port-3.1.3-20261227`，sha256 `4184229a...06887f`，仅替换 classes4.dex 并重新签名，类清单与旧 APK 一致 142 项），`app/out/sha256.txt` 同步；`build_app.py` 的版本号常量升至 `20261227` / `27`。`audioinfo`、`quiet.dex` 未改动。
+- `module.prop` 升至 `1.3.13-pkx110` / `versionCode 138`；README、docs 同步；`tests/simulate.sh`、`tests/test_hot_reload.sh`、`tests/test_audioinfo.py`、hook 原生 29 项与带真机 load_bias 的 AArch64 仿真均通过。
+
 ## PKX110 1.3.12-pkx110（2026-12-27，压低 E-AC3 补偿响度 4 dB）
 
 - 用户反馈 E-AC3 开启补偿后有点太响：`patch/hook_ddp.c` 新增 `DDP_TRIM_Q12 = 2584`（2584/4096 ≈ 0.631，即 -4.0 dB），在 EQ 与虚拟低频相加之后、前瞻限幅之前，对全部非 LFE 声道统一缩放；三档同比例压低，音色和档位相对差异不变，LFE 仍原样。仅影响 E-AC3 外放空间音频路径，AC-4 IMS 调音不受影响。
