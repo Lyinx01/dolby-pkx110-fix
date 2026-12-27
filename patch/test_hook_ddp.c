@@ -25,13 +25,20 @@ struct ddp_ctx g_ctx;
 static int fails = 0, total = 0;
 #define CHECK(c, msg) do { total++; if (!(c)) { fails++; printf("FAIL: %s (line %d)\n", msg, __LINE__); } } while (0)
 
-static void setup(char *self, char *client, int16_t **pcm_slot, int32_t *ch, int32_t *ns, int16_t *pcm, int nch, int nframes) {
+static void setup(char *self, char *client, int16_t *pcm, int nch, int nframes) {
     memset(self, 0, 0x200); memset(client, 0, 0x100);
     *(char **)(self + 0x158) = client;
     *(int16_t **)(client + 0x20) = pcm;
     *(int32_t *)(client + 0x4c) = nch;
     *(int32_t *)(client + 0x40) = nframes;
-    (void)pcm_slot; (void)ch; (void)ns;
+}
+
+static void dirty_ctx(void) { memset(&g_ctx, 0xA5, sizeof g_ctx); }
+static int ctx_is_dirty(void) {
+    const unsigned char *p = (const unsigned char *)&g_ctx;
+    for (size_t i = 0; i < sizeof g_ctx; i++)
+        if (p[i] != 0xA5) return 0;
+    return 1;
 }
 
 static int is_finite_i16(int16_t v) { return v >= -32768 && v <= 32767; }
@@ -40,49 +47,54 @@ int main(void) {
     char self[0x200], client[0x100];
     int16_t pcm[4096 * 12];
     const int N = 480;
-    // 1. bypass when spat != 3
-    memset(&g_ctx, 0, sizeof g_ctx); strcpy(prop_spat, "0"); strcpy(prop_tune, "2"); log_count = 0;
     for (int i = 0; i < N; i++) pcm[i] = (int16_t)(10000 * sin(2 * M_PI * 60 * i / 48000));
     int16_t orig[480]; memcpy(orig, pcm, sizeof orig);
-    setup(self, client, 0, 0, 0, pcm, 1, N);
+
+    // 1. spat != 3：完全不碰状态区
+    dirty_ctx(); strcpy(prop_spat, "0"); strcpy(prop_tune, "2"); log_count = 0;
+    setup(self, client, pcm, 1, N);
     ddp_body(self);
     CHECK(memcmp(pcm, orig, sizeof orig) == 0, "spat=0 must bypass");
-    CHECK(g_ctx.active == 0, "inactive when spat !=3");
+    CHECK(ctx_is_dirty(), "spat=0 must not touch ctx");
 
-    // 2. headphone spat=2 bypass
-    strcpy(prop_spat, "2"); memcpy(pcm, orig, sizeof orig);
+    // 2. 耳机 spat=2：同样不碰状态区
+    dirty_ctx(); strcpy(prop_spat, "2"); setup(self, client, pcm, 1, N);
     ddp_body(self);
     CHECK(memcmp(pcm, orig, sizeof orig) == 0, "headphone spat=2 must bypass");
+    CHECK(ctx_is_dirty(), "spat=2 must not touch ctx");
 
-    // 3. tune=0 bypass
-    strcpy(prop_spat, "3"); strcpy(prop_tune, "0"); memcpy(pcm, orig, sizeof orig);
+    // 3. tune=0：不碰状态区
+    dirty_ctx(); strcpy(prop_spat, "3"); strcpy(prop_tune, "0"); setup(self, client, pcm, 1, N);
     for (int i = 0; i < 20; i++) ddp_body(self);
     CHECK(memcmp(pcm, orig, sizeof orig) == 0, "tune=0 must bypass");
+    CHECK(ctx_is_dirty(), "tune=0 must not touch ctx");
 
-    // 4. speaker spatial + tune=2 modifies, bounded
-    strcpy(prop_tune, "2"); g_ctx.tune_cnt = 0; memcpy(pcm, orig, sizeof orig);
+    // 4. 状态区是垃圾（模拟扩展 .bss 没清零）：magic 校验后自动初始化并正常工作
+    dirty_ctx(); strcpy(prop_tune, "2"); log_count = 0; setup(self, client, pcm, 1, N);
     ddp_body(self);
     int changed = 0; int peak = 0;
     for (int i = 0; i < N; i++) { if (pcm[i] != orig[i]) changed++; if (abs(pcm[i]) > peak) peak = abs(pcm[i]); }
+    CHECK(g_ctx.magic == CTX_MAGIC, "dirty ctx reinitialized with magic");
     CHECK(changed > N / 2, "spat=3 tune=2 modifies PCM");
     CHECK(peak <= 32767, "output bounded");
-    CHECK(g_ctx.last_ch == 1 && g_ctx.active == 1, "ctx active and ch recorded");
+    CHECK(g_ctx.last_ch == 1 && g_ctx.active == 1 && g_ctx.tune_mode == 2, "ctx active/mode/ch recorded");
+    CHECK(log_count >= 2, "ctx init and tune logged");
 
-    // 5. stereo L/R both get harmonic, difference stays
-    memset(&g_ctx, 0, sizeof g_ctx); strcpy(prop_tune, "2");
+    // 5. stereo
+    dirty_ctx(); strcpy(prop_tune, "2");
     for (int i = 0; i < N; i++) { int16_t s = (int16_t)(9000 * sin(2 * M_PI * 70 * i / 48000)); pcm[2*i] = s; pcm[2*i+1] = (int16_t)(s / 2); }
-    setup(self, client, 0, 0, 0, pcm, 2, N);
+    setup(self, client, pcm, 2, N);
     ddp_body(self);
-    int same_add_ok = 1, any_nonzero = 0;
-    // recompute via single-channel? just verify no NaN and varied
+    int any_nonzero = 0;
     for (int i = 0; i < 2*N; i++) { if (!is_finite_i16(pcm[i]) || pcm[i] != 0) any_nonzero = 1; }
     CHECK(any_nonzero, "stereo output non-silent");
+    CHECK(g_ctx.magic == CTX_MAGIC, "stereo ctx valid");
 
-    // 6. 6-channel: LFE (index 3) untouched if within range (EQ skipped), fronts changed
-    memset(&g_ctx, 0, sizeof g_ctx); strcpy(prop_tune, "3");
+    // 6. 6-channel: LFE untouched, fronts changed
+    dirty_ctx(); strcpy(prop_tune, "3");
     for (int i = 0; i < 240; i++) for (int c = 0; c < 6; c++) pcm[i*6+c] = (c==3) ? (int16_t)((i & 1) ? 31000 : -31000) : (int16_t)(3000 * sin(2*M_PI*80*i/48000 + c*0.3));
     int16_t orig6[240*6]; memcpy(orig6, pcm, sizeof orig6);
-    setup(self, client, 0, 0, 0, pcm, 6, 240);
+    setup(self, client, pcm, 6, 240);
     ddp_body(self);
     int lfe_diff = 0, front_diff = 0;
     for (int i = 0; i < 240; i++) {
@@ -94,28 +106,30 @@ int main(void) {
     CHECK(front_diff > 100, "6ch front processed");
     CHECK(lfe_diff == 0, "6ch LFE untouched even at full scale");
 
-    // 7. invalid ch / ns / null pointer does not crash or modify
-    memset(&g_ctx, 0, sizeof g_ctx); strcpy(prop_tune, "2");
-    int16_t one = 1234; setup(self, client, 0, 0, 0, &one, 13, 1); ddp_body(self); CHECK(one == 1234, "ch=13 skipped");
-    setup(self, client, 0, 0, 0, pcm, 2, 4097); int16_t guard[4] = {1,2,3,4}; int16_t *old = pcm; (void)old;
-    // use tiny buffer but ns huge would be skipped before access
-    int16_t tiny[2] = {100, -100}; *(int16_t **)(client + 0x20) = tiny; ddp_body(self); CHECK(tiny[0] == 100 && tiny[1] == -100, "ns>4096 skipped");
-    *(int16_t **)(client + 0x20) = NULL; ddp_body(self); CHECK(1, "null pcm skipped");
+    // 7. invalid ch / ns / null pointer skipped
+    dirty_ctx(); strcpy(prop_tune, "2");
+    int16_t one = 1234; setup(self, client, &one, 13, 1); ddp_body(self); CHECK(one == 1234, "ch=13 skipped");
+    int16_t tiny[2] = {100, -100}; setup(self, client, tiny, 2, 4097); ddp_body(self); CHECK(tiny[0] == 100 && tiny[1] == -100, "ns>4096 skipped");
+    setup(self, client, NULL, 2, 100); ddp_body(self); CHECK(1, "null pcm skipped");
 
-    // 8. tune reload every SETTLE frames
-    memset(&g_ctx, 0, sizeof g_ctx); strcpy(prop_tune, "2"); setup(self, client, 0, 0, 0, tiny, 1, 1);
-    ddp_body(self); CHECK(g_ctx.tune_mode == 2 && g_ctx.tune_cnt == 11, "initial mode 2");
+    // 8. 切档立即生效并打日志（不再等 12 帧）
+    dirty_ctx(); strcpy(prop_tune, "2"); setup(self, client, tiny, 1, 1);
+    ddp_body(self);
+    CHECK(g_ctx.tune_mode == 2, "initial mode 2");
+    int logs_before = log_count;
     strcpy(prop_tune, "3");
-    for (int i = 0; i < 11; i++) ddp_body(self);
-    CHECK(g_ctx.tune_mode == 2, "not reloaded before 12 frames");
-    ddp_body(self); CHECK(g_ctx.tune_mode == 3, "reloaded after 12 frames");
-    CHECK(log_count >= 1, "mode change logged");
+    ddp_body(self);
+    CHECK(g_ctx.tune_mode == 3 && g_ctx.active == 1, "mode switch immediate");
+    CHECK(log_count > logs_before, "mode change logged");
+    // 非法档位属性按 0 处理，不碰状态区
+    dirty_ctx(); strcpy(prop_tune, "9"); setup(self, client, tiny, 1, 1); ddp_body(self);
+    CHECK(ctx_is_dirty(), "invalid tune treated as off, ctx untouched");
 
-    // 9. long run stability: 200 frames x 1536 samples, no overflow in filter states (sane magnitude)
-    memset(&g_ctx, 0, sizeof g_ctx); strcpy(prop_tune, "3"); strcpy(prop_spat, "3");
+    // 9. long run stability
+    dirty_ctx(); strcpy(prop_tune, "3"); strcpy(prop_spat, "3");
     int16_t frame[1536 * 2];
     for (int i = 0; i < 1536; i++) { int16_t s = (int16_t)(20000 * sin(2*M_PI*55*i/48000)); frame[2*i] = s; frame[2*i+1] = (int16_t)(-s / 2); }
-    setup(self, client, 0, 0, 0, frame, 2, 1536);
+    setup(self, client, frame, 2, 1536);
     for (int k = 0; k < 200; k++) {
         ddp_body(self);
         for (int i = 0; i < 1536*2; i++) if (!is_finite_i16(frame[i])) { fails++; printf("FAIL overflow sample\n"); goto done; }

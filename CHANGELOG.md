@@ -1,5 +1,12 @@
 # 更新修复日志
 
+## PKX110 1.3.9-pkx110（2026-12-27，修复 E-AC3 解码崩溃：重构 hook 挂点与状态初始化）
+
+- 修复 1.3.8 开启 E-AC3 外放补偿后 E-AC3 解码直接崩溃：废弃“在 `0x2ad470` 把 `bl AProcessor::process@plt` 换成 hook、由 hook 手工搬第 9 个栈参数再调用原函数”的前置接管写法；改为保留原 `bl` 调用不动，把紧随其后的 `cbnz w0, 0x2ad8a4`（`0x2ad474`）换成 `bl hook_entry`，只在原函数返回成功后调用 `ddp_body`，错误路径原样跳 `0x2ad8a4`，成功路径返回 `0x2ad478`，不再手工构造栈参数、不再重入原函数。
+- `ddp_body` 先检查 `x20`、`debug.mio.dolby.spat=="3"` 和 `ddptune` 档位，全部满足前不读写状态区；状态区 `0x2cc0c0` 首字段新增 magic `0x44445031`（`DDP1`），首次或异常时整块显式清零后再启用，避免未清零垃圾触发越界；档位改为每帧读取，App 切档即时生效。
+- 重编 `patch/out/hook_ddp.bin`（1428 字节，零重定位，sha256 `ea9dadf1a1f0d2edf8e13f9a70bbfeb5afff55673732ddf632a6d45dc48fd1a4`），`build.py` 更新新库 SHA、挂点 `0x2ad474` 与原指令断言；`module.prop` 版本升至 `1.3.9-pkx110` / `versionCode 134`。
+- `patch/test_hook_ddp.c` 改为 23 项原生测试（含未生效不碰状态区、垃圾状态区 magic 自愈、错误返回原样跳转、ch/ns 边界、即时切档、200 帧稳定性，ASan+UBSan 全过）；`patch/run_hook_ddp.py` 更新为后置挂点 AArch64 仿真并通过。README、docs 同步更新。
+
 ## PKX110 1.3.8-pkx110（2026-12-27，E-AC3 扬声器空间音频外放补偿）
 
 - 为 E-AC3 解码器 `libcodec2_soft_ddpdec_dolby.so` 增加外放空间音频补偿（`patch/hook_ddp.c`）：仅当系统空间音频由扬声器处理（`debug.mio.dolby.spat=3`）时生效，在解码后的最终 PCM 上做与 AC-4 IMS 同源的 48 kHz Q28 双级 Biquad 响度/音色补偿，并把前左右（多声道再加入一半 LFE）经 110 Hz 低通、软削波、90–650 Hz 带通生成虚拟低频谐波按比例混回前左右，最后软限幅；原 LFE 声道保持原样不参与均衡和限幅。

@@ -11,22 +11,21 @@ SRC = os.path.join(ROOT, '一加13官方c17103杜比全景+解码器_KSU_1.zip')
 IN_SRC = 'system/system_ext/lib64/dolbyaidl/libcodec2_soft_ddpdec_dolby.so'
 IN_ZIP = 'system/system_ext/lib64/libcodec2_soft_ddpdec_dolby.so'
 AT = 0x2c0200
+ERR = 0x2ad8a4
+MAGIC = 0x44445031
 zpath = sys.argv[1] if len(sys.argv) > 1 else max(glob.glob(os.path.join(ROOT, 'dist', '*.zip')), key=os.path.getmtime)
 LIB = zipfile.ZipFile(zpath).read(IN_ZIP)
 ORIG = zipfile.ZipFile(SRC).read(IN_SRC)
 hook = open(os.path.join(HERE, 'out', 'hook_ddp.bin'), 'rb').read()
 assert hashlib.sha256(ORIG).hexdigest() == 'a956f10412873a533192c97623a166cdb906a242030cd57ce38d37caaec550a1'
 assert LIB[AT:AT + len(hook)] == hook, '库里的代码和编译结果不同'
-word = struct.unpack_from('<I', LIB, 0x2ad470)[0]
-assert word >> 26 == 0x25 and 0x2ad470 + ((word & 0x3ffffff) << 2) == AT, '调用点没改对'
+assert struct.unpack_from('<I', ORIG, 0x2ad474)[0] == 0x35002180, '原库 0x2ad474 不是 cbnz w0, 0x2ad8a4'
+word = struct.unpack_from('<I', LIB, 0x2ad474)[0]
+assert word >> 26 == 0x25 and 0x2ad474 + ((word & 0x3ffffff) << 2) == AT, '调用点后 cbnz 没改成 bl hook'
 print('检查', os.path.basename(zpath), '里的 E-AC3 解码器', hashlib.sha256(LIB).hexdigest()[:16])
 code = a64sim.load(hook, AT)
 
 CTX = 0x2cc0c0
-STR_SPAT = 0x100000
-STR_TUNE = 0x100040
-STR_NAME_SPAT = 0x100080
-STR_NAME_TUNE = 0x1000c0
 SELF = 0x200000
 CLIENT = 0x201000
 PCM = 0x202000
@@ -46,57 +45,65 @@ def prop_get(s):
     s.put(buf, val + b'\0')
     return len(val)
 
-def orig_process(s):
-    # x20 应为 self；确认第 9 个参数已放到 [sp]
-    assert s.x[20] == SELF, hex(s.x[20])
-    assert s.mem.get(s.sp, 0) == 1, 'stack arg not copied'
-    return 0
-
 logs = []
 def log_print(s):
     logs.append(1); return 0
 
-stubs = {0x2be3f0: orig_process, 0x2c0100: prop_get, 0x2be170: log_print}
+err_seen = []
+def orig_error(s):
+    # 错误分支应原样拿到 w0 和未改动的栈
+    err_seen.append((s.x[0] & 0xffffffff, s.sp))
+    return 0
 
-def run_case(spat, tune, ch, ns, samples, tune_cnt=0, expect_bypass=False, expect_lfe_same=False):
+stubs = {0x2c0100: prop_get, 0x2be170: log_print, ERR: orig_error}
+
+def ctx_dirty():
+    return bytes([0xA5]) * 0x200
+
+def run_case(spat, tune, ch, ns, samples, w0=0, dirty=True):
     props['debug.mio.dolby.spat'] = spat.encode()
     props['debug.mio.dolby.ddptune'] = tune.encode()
     s = a64sim.Cpu(code, stubs)
-    s.put(0x2c0200, hook)
-    s.put(CTX, bytes(0x200))
+    s.put(AT, hook)
+    s.put(CTX, ctx_dirty() if dirty else bytes(0x200))
     s.put(SELF, bytes(0x200))
     s.put(CLIENT, bytes(0x100))
-    # ctx fields: tune_mode=0 tune_cnt=tune_cnt active=0 last_ch=0
-    s.wr(CTX+4, tune_cnt, 4)
     s.wr(SELF+0x158, CLIENT, 8)
     s.wr(CLIENT+0x20, PCM, 8)
     s.wr(CLIENT+0x4c, ch, 4)
     s.wr(CLIENT+0x40, ns, 4)
     s.put(PCM, samples)
+    s.x[0] = w0
     s.x[20] = SELF
     s.sp = 0x7fff0000
-    # 栈参数位放 preSpatializer=1
-    s.wr(s.sp, 1, 4)
-    s.run(0x2c0200)
-    assert s.x[0] == 0, 'return w0'
+    err_seen.clear(); logs.clear()
+    s.run(AT)
     out = bytes(s.rd(PCM + i, 1) for i in range(len(samples)))
-    mode = s.rd(CTX, 4)
-    cnt = s.rd(CTX+4, 4)
+    magic = s.rd(CTX, 4)
+    mode = s.rd(CTX+4, 4)
     active = s.rd(CTX+8, 4)
-    return out, mode, cnt, active, s
+    ctx = bytes(s.rd(CTX + i, 1) for i in range(0x200))
+    return out, magic, mode, active, ctx, s
 
-import math
 N = 480
 pcm1 = b''.join(struct.pack('<h', int(10000*math.sin(2*math.pi*60*i/48000))) for i in range(N))
-out, mode, cnt, active, s = run_case('0', '2', 1, N, pcm1)
-assert out == pcm1 and active == 0, 'spat=0 bypass'
-out, mode, cnt, active, s = run_case('2', '2', 1, N, pcm1)
-assert out == pcm1 and active == 0, 'spat=2 bypass'
-out, mode, cnt, active, s = run_case('3', '0', 1, N, pcm1)
-assert out == pcm1 and active == 0, 'tune=0 bypass'
+
+# 不生效的路径：连状态区都不能碰（状态区故意填满 0xA5）
+for spat, tune, label in (('0', '2', 'spat=0'), ('2', '2', 'spat=2'), ('3', '0', 'tune=0'), ('3', '9', 'tune=9')):
+    out, magic, mode, active, ctx, s = run_case(spat, tune, 1, N, pcm1)
+    assert out == pcm1, label + ' bypass'
+    assert ctx == ctx_dirty(), label + ' 不应读写状态区'
+
+# 错误返回码：直接跳去 0x2ad8a4，不碰状态区/PCM，w0 原样
+out, magic, mode, active, ctx, s = run_case('3', '2', 1, N, pcm1, w0=0x55)
+assert out == pcm1 and ctx == ctx_dirty(), 'error path must not touch audio/ctx'
+assert err_seen == [(0x55, 0x7fff0000)], err_seen
+
+# 状态区是垃圾（模拟扩展 .bss 未清零）：magic 校验后自动初始化并处理
 logs.clear()
-out, mode, cnt, active, s = run_case('3', '2', 1, N, pcm1)
-assert mode == 2 and cnt == 11 and active == 1, (mode, cnt, active)
+out, magic, mode, active, ctx, s = run_case('3', '2', 1, N, pcm1)
+assert magic == MAGIC and mode == 2 and active == 1, (hex(magic), mode, active)
+assert len(logs) >= 2, ('logs', len(logs))
 assert out != pcm1, 'processed'
 vals = struct.unpack('<%dh' % N, out)
 peak = max(abs(v) for v in vals)
@@ -111,7 +118,8 @@ for i in range(N2):
         v = 31000 if c == 3 else int(3000*math.sin(2*math.pi*80*i/48000))
         samps.append(struct.pack('<h', v))
 pcm6 = b''.join(samps)
-out, mode, cnt, active, s = run_case('3', '3', 6, N2, pcm6)
+out, magic, mode, active, ctx, s = run_case('3', '3', 6, N2, pcm6)
+assert magic == MAGIC
 for i in range(N2):
     orig_lfe = struct.unpack_from('<h', pcm6, (i*6+3)*2)[0]
     new_lfe = struct.unpack_from('<h', out, (i*6+3)*2)[0]
@@ -120,27 +128,28 @@ front_changed = any(out[i*12:(i*12+4)] != pcm6[i*12:(i*12+4)] for i in range(N2)
 assert front_changed
 print('ch6 tune=3: LFE untouched, fronts changed, steps', s.steps)
 
-# 切换档位：12 帧内不重读，第 12 帧后生效并打日志
+# 切档立即生效并打日志；非法档位按 0 处理（不碰状态区）
 s = a64sim.Cpu(code, stubs)
-s.put(0x2c0200, hook)
-s.put(CTX, bytes(0x200)); s.put(SELF, bytes(0x200)); s.put(CLIENT, bytes(0x100))
+s.put(AT, hook); s.put(CTX, bytes(0x200)); s.put(SELF, bytes(0x200)); s.put(CLIENT, bytes(0x100))
 s.wr(SELF+0x158, CLIENT, 8); s.wr(CLIENT+0x20, PCM, 8); s.wr(CLIENT+0x4c, 1, 4); s.wr(CLIENT+0x40, 1, 4)
-s.put(PCM, struct.pack('<h', 1000)); s.x[20] = SELF; s.sp = 0x7fff0000
+s.put(PCM, struct.pack('<h', 1000))
 props['debug.mio.dolby.spat'] = b'3'; props['debug.mio.dolby.ddptune'] = b'2'
-s.wr(s.sp, 1, 4)
+def step(s, w0):
+    s.x[0] = w0; s.x[20] = SELF; s.sp = 0x7fff0000
+    s.run(AT)
+    return s.rd(CTX, 4), s.rd(CTX+4, 4), s.rd(CTX+8, 4)
 logs.clear()
-def step(s):
-    s.x[30] = 0xEEEE
-    s.run(0x2c0200)
-    return s.rd(CTX, 4), s.rd(CTX+4, 4)
-mode, cnt = step(s); assert (mode, cnt) == (2, 11), (mode, cnt)
+mode0, mode, active = step(s, 0); assert (mode0, mode, active) == (MAGIC, 2, 1), (hex(mode0), mode, active)
+logs.clear()
 props['debug.mio.dolby.ddptune'] = b'3'
-for _ in range(11):
-    s.x[20] = SELF; s.sp = 0x7fff0000; s.wr(s.sp, 1, 4); mode, cnt = step(s)
-    assert mode == 2, ('early reload', mode, cnt)
-s.x[20] = SELF; s.sp = 0x7fff0000; s.wr(s.sp, 1, 4); mode, cnt = step(s)
-assert mode == 3 and len(logs) == 2, (mode, cnt, len(logs))
-print('reload after 12 frames: mode', mode, 'logs', len(logs))
+mode0, mode, active = step(s, 0)
+assert mode == 3 and active == 1 and len(logs) == 1, (mode, active, len(logs))
+props['debug.mio.dolby.ddptune'] = b'9'
+before = bytes(s.rd(CTX + i, 1) for i in range(0x200))
+mode0, mode, active = step(s, 0)
+after = bytes(s.rd(CTX + i, 1) for i in range(0x200))
+assert before == after, 'invalid tune must not touch ctx'
+print('instant tune switch: mode', mode, 'logs', len(logs))
 
 # 非法声道/长度/空指针直接跳过
 small = struct.pack('<h', 1234)

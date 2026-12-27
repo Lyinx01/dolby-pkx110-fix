@@ -7,4 +7,4 @@ SECTIONS
 }
 log_print = 0x2be170;
 sys_prop_get = 0x2c0100;
-orig_process = 0x2be3f0;
+orig_error = 0x2ad8a4;

@@ -65,9 +65,9 @@ AC4_ROOM = (0x2d24f8, '095b8492', '09229a92')   # mov x9, #-0x22d9 -> mov x9, #-
 DDPDEC = 'system/system_ext/lib64/dolbyaidl/libcodec2_soft_ddpdec_dolby.so'
 DDPDEC_SHA = 'a956f10412873a533192c97623a166cdb906a242030cd57ce38d37caaec550a1'
 DDP_HOOK = os.path.join(HERE, 'patch', 'out', 'hook_ddp.bin')
-DDP_HOOK_SHA = 'e204723fa8ab102c6d0c1d470eb32b6648f7f35c25e23c628593a7df1c8acf1e'
+DDP_HOOK_SHA = 'ea9dadf1a1f0d2edf8e13f9a70bbfeb5afff55673732ddf632a6d45dc48fd1a4'
 DDP_HOOK_AT = 0x2c0200      # 代码段末尾空白处（与 hook_ddp.ld 一致）
-DDP_CALL = (0x2ad470, 'e0430094', 0x2be3f0)   # C2SoftDdpDec::process 里唯一一处 bl AProcessor::process@plt
+DDP_CALL = (0x2ad474, '80210035', 0x2ad8a4)   # AProcessor::process 返回后的唯一一处 cbnz w0, 0x2ad8a4
 DDP_BSS_SEG, DDP_BSS_OLD, DDP_BSS_NEW = 0x2cc000, 0x90, 0x480
 DDP_BSS_SEC, DDP_BSS_SEC_OLD, DDP_BSS_SEC_NEW = 0x2cc080, 0x10, 0x400   # 末尾放 struct ddp_ctx（0x2cc0c0 起）
 # 原库的客户端只按 2 声道留了地方，多声道时会写坏内存（实测 8 声道时解码服务因“栈被破坏”崩溃）：
@@ -86,7 +86,7 @@ PATCHED = {  # 打完补丁后应有的校验值，见 patch/patch_libs.py
     patch_libs.AIDL: '4ea073f978f64c61e6cc0fad5ae16111c1eb905812cd291599a5c4a177dca5e9',    # 换设备时转告杜比音效核心
     patch_libs.DMSHAL: '53b86a55f9a43dd7fdf0cdf4441db5746d7e7102a2bba1e1b97f74fe8b320e04',  # 解码器问设备时，答案从 HIDL 管理服务取；空间音频在处理双声道时不加环绕
     AC4DEC: '41144818e64deae1fba833a4c6fb93fcdf2b96609604ad0eff66e558383ff6d4',  # AC4 调自己的初始化函数；支持 5.1 及 7.1.4（12 声道对象渲染）；AC4_IMS 开关；仅对 IMS 生效的实时 Q28 Biquad 调音（debug.mio.dolby.ac4tune=1..3）
-    DDPDEC: '4e047787755902e915edab11a9a0ea748f4dbf85944493f0f6a998c872e0ba75',  # E-AC3 外放空间音频：解码后加响度/音色补偿 + 虚拟低频（debug.mio.dolby.ddptune=0..3）
+    DDPDEC: '98a79ecbebc3bdd5ac0039963a154ecef292dd50392d1161c50f401ea5f02db7',  # E-AC3 外放空间音频：解码后加响度/音色补偿 + 虚拟低频（debug.mio.dolby.ddptune=0..3）
 }
 # 沿用已校验的上游库布局。PKX110 没有同名解码库，原有 /odm/etc/dolby 可容纳 DAX 配置。
 # 用 build_app.py 生成的版本（加了“通知显示音频信息”），签名是 app/sign 里的。
@@ -205,7 +205,10 @@ def fix_ddpdec(lib):
     o = off(at)
     assert b[o:o + 4] == bytes.fromhex(old), hex(at)
     word = int.from_bytes(b[o:o + 4], 'little')
-    assert word >> 26 == 0x25 and at + ((word & 0x3ffffff) << 2) == orig, hex(at)
+    imm = (word >> 5) & 0x7ffff
+    if imm & 0x40000:
+        imm -= 0x80000
+    assert word >> 24 == 0x35 and at + (imm << 2) == orig, hex(at)  # cbnz w0, orig
     b[o:o + 4] = (0x94000000 | ((DDP_HOOK_AT - at) // 4) & 0x3ffffff).to_bytes(4, 'little')
     hook = open(DDP_HOOK, 'rb').read()
     assert sha(hook) == DDP_HOOK_SHA, '补丁代码和审过的版本不同'

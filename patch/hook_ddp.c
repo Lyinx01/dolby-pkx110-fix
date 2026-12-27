@@ -7,10 +7,18 @@
  *       90 Hz 高通去掉原低频/直流，650 Hz 低通去毛刺，再混回前左右；
  *     - 只处理 E-AC3 解码器最终 PCM，不影响耳机空间音频和普通扬声器 DAP 路径。
  *   debug.mio.dolby.ddptune=0 关闭，1 清澈，2 贴近杜比（默认），3 高响厚实；
- *   播放中每 12 帧重读一次，切换无需重启。多声道时跳过 LFE 的均衡（保留原 LFE），
+ *   每帧重读，切换无需重启。多声道时跳过 LFE 的均衡（保留原 LFE），
  *   其余声道同增益/同滤波，前左右加相同谐波以保持定位。
  *
- * 编译约束：-Os -mgeneral-regs-only -ffreestanding，放在 0x2c0200 之后的代码段空白区，
+ * 1.3.9 改动：
+ *   - 不再接管 AProcessor::process 调用（原先前置 hook 要手工搬第 9 个栈参数并
+ *     重新调用原函数，任何 ABI/栈/PAC 细节都可能把整个解码器带崩）。现在只在
+ *     原调用返回成功后，改掉紧随其后的 cbnz 指令进 hook，原函数调用保持原样；
+ *   - 只有 spat=3 且 ddptune 非 0 才碰状态区；普通/耳机/关闭档完全不读不写 ctx，
+ *     所以即使状态区映射或初始化异常也不会影响正常 E-AC3 解码；
+ *   - 状态区加 magic 校验，首次使用时显式清零（不依赖扩展 .bss 已被加载器清零）。
+ *
+ * 编译约束：-Oz -mgeneral-regs-only -ffreestanding，放在 0x2c0200 之后的代码段空白区，
  * 零重定位、零 .data/.bss；状态放在原 .bss 末尾扩展区（0x2cc0c0）。
  */
 #include <stddef.h>
@@ -24,16 +32,16 @@ extern LOCAL int sys_prop_get(const char *name, char *value);
 extern LOCAL int log_print(int prio, const char *tag, const char *fmt, ...);
 
 #define TAG        "DolbyFix"
-#define SETTLE     12
 #define MAX_CH     12
 #define MAX_SAMP   4096
+#define CTX_MAGIC  0x44445031u   /* 'DDP1' */
 #ifndef DDP_CTX_ADDR
 #define DDP_CTX_ADDR 0x2cc0c0u
 #endif
 
 struct ddp_ctx {
+    uint32_t magic;          /* CTX_MAGIC：校验扩展 .bss 已初始化 */
     uint32_t tune_mode;      /* 0 关闭 / 1 清澈 / 2 贴近杜比 / 3 高响厚实 */
-    uint32_t tune_cnt;       /* 每 SETTLE 帧重读 debug.mio.dolby.ddptune */
     uint32_t active;         /* 滤波器状态是否对应当前这首 */
     uint32_t last_ch;
     uint32_t pad[4];
@@ -131,6 +139,8 @@ static void reset_filters(struct ddp_ctx *ctx)
 
 static void process_pcm(struct ddp_ctx *ctx, int16_t *pcm, uint32_t ns, uint32_t ch, uint32_t mode)
 {
+    if (mode < 1 || mode > 3)
+        return;
     const int32_t *bq0 = tune_bq[mode - 1][0];
     int32_t drive = vb_drive_q8[mode - 1];
     int32_t mix = vb_mix_q8[mode - 1];
@@ -185,32 +195,31 @@ static void process_pcm(struct ddp_ctx *ctx, int16_t *pcm, uint32_t ns, uint32_t
 
 static __attribute__((noinline, used)) void ddp_body(char *self)
 {
-    if (!self)
+    /* 先判断属性和开关：不生效时连状态区都不碰，普通 E-AC3 解码完全不受影响 */
+    if (!self || !spat_speaker())
         return;
+    uint32_t mode = read_tune();
+    if (!mode)
+        return;
+
     char *client = *(char **)(self + 0x158);
     if (!client)
         return;
     struct ddp_ctx *ctx = (struct ddp_ctx *)DDP_CTX_ADDR;
 
-    if (!spat_speaker()) {
-        ctx->active = 0;
-        return;
+    /* 不假设扩展 .bss 一定被清零：magic 不对就整块清掉再启用 */
+    if (ctx->magic != CTX_MAGIC) {
+        volatile uint32_t *p = (volatile uint32_t *)ctx;
+        size_t n = sizeof(struct ddp_ctx) / sizeof(uint32_t);
+        while (n--)
+            *p++ = 0;
+        ctx->magic = CTX_MAGIC;
+        log_print(4, TAG, "ctx init");
     }
-    if (ctx->tune_cnt == 0) {
-        uint32_t m = read_tune();
-        ctx->tune_cnt = SETTLE - 1;
-        if (m != ctx->tune_mode) {
-            ctx->tune_mode = m;
-            ctx->active = 0;
-            log_print(4, TAG, "DDP tune: %u", m);
-        }
-    } else {
-        ctx->tune_cnt--;
-    }
-    uint32_t mode = ctx->tune_mode;
-    if (!mode) {
+    if (ctx->tune_mode != mode) {
+        ctx->tune_mode = mode;
         ctx->active = 0;
-        return;
+        log_print(4, TAG, "DDP tune: %u", mode);
     }
 
     int32_t ch = *(int32_t *)(client + 0x4c);
@@ -227,20 +236,23 @@ static __attribute__((noinline, used)) void ddp_body(char *self)
 }
 
 #ifdef __aarch64__
+/*
+ * 挂在 C2SoftDdpDec::process 里 AProcessor::process 调用之后的 cbnz w0 处：
+ *   - w0 != 0：原样跳去原错误分支 0x2ad8a4（保持返回码与栈/寄存器不变）；
+ *   - w0 == 0：调用 ddp_body(C2SoftDdpDec* = x20)，然后回到 0x2ad478 继续原流程。
+ * 进入方式相当于 bl：x30 已经是 0x2ad478，原函数调用本身完全没有被改动。
+ */
 __attribute__((naked, section(".text.entry"))) void hook_entry(void)
 {
-    __asm__("sub sp, sp, #0x20\n\t"
-            "stp x29, x30, [sp, #0x10]\n\t"
-            "ldrb w9, [sp, #0x20]\n\t"        /* 原调用点的第 9 个参数（preSpatializer） */
-            "strb w9, [sp, #0x00]\n\t"
-            "bl orig_process\n\t"                 /* AProcessor::process */
-            "cbnz w0, 1f\n\t"
-            "mov x0, x20\n\t"                 /* C2SoftDdpDec::this */
+    __asm__("cbz w0, 1f\n\t"
+            "b orig_error\n\t"        /* 原 cbnz w0, 0x2ad8a4 的错误分支 */
+            "1:\n\t"
+            "stp x29, x30, [sp, #-0x20]!\n\t"
+            "mov x29, sp\n\t"
+            "mov x0, x20\n\t"         /* C2SoftDdpDec::this */
             "bl ddp_body\n\t"
             "mov w0, #0\n\t"
-            "1:\n\t"
-            "ldp x29, x30, [sp, #0x10]\n\t"
-            "add sp, sp, #0x20\n\t"
-            "ret");
+            "ldp x29, x30, [sp], #0x20\n\t"
+            "ret");                   /* x30 = 0x2ad478 */
 }
 #endif
