@@ -296,6 +296,11 @@ hot_reload() {
         [ -n "$tval" ] || tval=2
         setprop debug.mio.dolby.ac4tune "$tval" && hot_log "AC4_TUNE $tval"
     fi
+    if [ "$(conf FIX_SPAT)" != 0 ]; then
+        tval=$(conf_tune DDP_TUNE)
+        [ -n "$tval" ] || tval=2
+        setprop debug.mio.dolby.ddptune "$tval" && hot_log "DDP_TUNE $tval"
+    fi
 
     # 5. 先停掉可能在崩溃循环的旧服务，再启动三个杜比服务并确认能保持运行
     for svc in mio-dolby-codec mio-dolby-dms mio-dolby-hidl; do

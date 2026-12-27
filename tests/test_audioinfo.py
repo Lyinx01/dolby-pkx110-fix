@@ -29,8 +29,8 @@ sp_bin = w + '/setprop'
 pfile = w + '/props.txt'
 cfile = w + '/config.conf'
 open(sp_bin, 'w').write('#!/bin/bash\necho "$1=$2" >> "%s"\n' % pfile)
-open(pfile, 'w').write('debug.mio.dolby.ac4mc=12\ndebug.mio.dolby.ac4ims=0\ndebug.mio.dolby.ac4tune=2\n')
-open(cfile, 'w').write('# keep comment\nAC4_MC=1\nAC4_IMS=0\nAC4_TUNE=2\nSAVE_LOG=1\n')
+open(pfile, 'w').write('debug.mio.dolby.ac4mc=12\ndebug.mio.dolby.ac4ims=0\ndebug.mio.dolby.ac4tune=2\ndebug.mio.dolby.ddptune=2\n')
+open(cfile, 'w').write('# keep comment\nAC4_MC=1\nAC4_IMS=0\nAC4_TUNE=2\nDDP_TUNE=2\nSAVE_LOG=1\n')
 os.chmod(fake, 0o755); os.chmod(app, 0o755); os.chmod(sp_bin, 0o755)
 name = 'dolby_test_%d' % os.getpid()
 exe = w + '/audioinfo'
@@ -138,6 +138,12 @@ try:
     ok('set_ac4tune 3：实时写属性并同步 config.conf', ask('set_ac4tune 3')[0] == b'ok\n' and ask('ac4cfg')[0] == b'ac4cfg 1 3 1\n' and 'AC4_TUNE=3\n' in open(cfile).read() and 'SAVE_LOG=1\n' in open(cfile).read())
     ok('set_ac4ims/tune 归零正常', ask('set_ac4ims 0')[0] == b'ok\n' and ask('set_ac4tune 0')[0] == b'ok\n' and ask('ac4cfg')[0] == b'ac4cfg 0 0 1\n')
     for badq in ('set_ac4ims 2', 'set_ac4ims 10', 'set_ac4ims 1;id', 'set_ac4tune 4', 'set_ac4tune -1', 'set_ac4tune 2x'):
+        ok('乱设“%s”：拒绝执行' % badq, ask(badq)[0] == b'')
+    ok('ddpcfg：读取初始 E-AC3 外放补偿档位', ask('ddpcfg')[0] == b'ddpcfg 2\n')
+    ok('set_ddptune 0：实时写属性并同步 config.conf', ask('set_ddptune 0')[0] == b'ok\n' and ask('ddpcfg')[0] == b'ddpcfg 0\n' and 'DDP_TUNE=0\n' in open(cfile).read())
+    ok('set_ddptune 3：实时写属性并同步 config.conf', ask('set_ddptune 3')[0] == b'ok\n' and ask('ddpcfg')[0] == b'ddpcfg 3\n' and 'DDP_TUNE=3\n' in open(cfile).read() and 'SAVE_LOG=1\n' in open(cfile).read())
+    ok('set_ddptune 2：恢复默认档位', ask('set_ddptune 2')[0] == b'ok\n' and ask('ddpcfg')[0] == b'ddpcfg 2\n')
+    for badq in ('set_ddptune 4', 'set_ddptune -1', 'set_ddptune 2x', 'set_ddptune 01', 'set_ddptune '):
         ok('乱设“%s”：拒绝执行' % badq, ask(badq)[0] == b'')
     ok('蓝牙：只要编码那一行，前面夹着空字符也读得到', ask('bluetooth')[0] == b'mCodecConfig: {codecName:LDAC}\n')
     sp = ask('spatial')[0].decode(); ok('空间音频：提取 Spatializer 头与自动回正信息，不带日志', 'Desired: WORLD_RELATIVE' in sp and 'secret' not in sp and 'autoRecenterWindowDuration: 6000' in sp and 'LastRecenterHead: 12-06 13:30:12.780' in sp)

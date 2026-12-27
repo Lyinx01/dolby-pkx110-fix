@@ -240,6 +240,7 @@ ok '正常开机：判定稳定并清零计数' 'grep -q STABLE "$D/.runtime/ser
 ok '正常开机：状态写进模块说明' 'grep -qF "description=[已生效]" "$D/module.prop"'
 ok '正常开机：打开 AC4 的 7.1.4 开关' 'grep -qx "debug.mio.dolby.ac4mc 12" "$ROOT/setprops" && grep -qx "AC4_MC 12" "$D/.runtime/service.log"'
 ok '正常开机：AC4 IMS 默认原样双声道并开 2 档调音' 'grep -qx "debug.mio.dolby.ac4ims 0" "$ROOT/setprops" && grep -qx "debug.mio.dolby.ac4tune 2" "$ROOT/setprops" && grep -qx "AC4_TUNE 2" "$D/.runtime/service.log"'
+ok '正常开机：E-AC3 外放补偿默认 2 档' 'grep -qx "debug.mio.dolby.ddptune 2" "$ROOT/setprops" && grep -qx "DDP_TUNE 2" "$D/.runtime/service.log"'
 ok '默认：不停用音效中心' '[ "$(cat "$ROOT/center")" = enabled ] && ! grep -q disable-user "$ROOT/pmlog"'
 ok 'App：稳定后安装并记账' '[ "$(wc -l < "$ROOT/installs")" = 1 ] && [ -e "$D/.runtime/app-installed-by-module" ]'
 start_boot; early; pfd; inject; gate; bash "$D/service.sh"
@@ -362,6 +363,14 @@ svc; sed -i 's/^AC4_TUNE=.*/AC4_TUNE=0/' "$D/config.conf"; : > "$ROOT/setprops";
 ok 'AC4_TUNE：设为 0 时关闭调音' 'grep -qx "debug.mio.dolby.ac4tune 0" "$ROOT/setprops" && grep -qx "AC4_TUNE 0" "$D/.runtime/service.log"'
 svc; sed -i 's/^AC4_TUNE=.*/AC4_TUNE=3/' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
 ok 'AC4_TUNE：设为 3 时开启 3 档调音' 'grep -qx "debug.mio.dolby.ac4tune 3" "$ROOT/setprops" && grep -qx "AC4_TUNE 3" "$D/.runtime/service.log"'
+svc; sed -i 's/^DDP_TUNE=.*/DDP_TUNE=0/' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
+ok 'DDP_TUNE：设为 0 时关闭 E-AC3 外放补偿' 'grep -qx "debug.mio.dolby.ddptune 0" "$ROOT/setprops" && grep -qx "DDP_TUNE 0" "$D/.runtime/service.log"'
+svc; sed -i 's/^DDP_TUNE=.*/DDP_TUNE=3/' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
+ok 'DDP_TUNE：设为 3 时开启 3 档 E-AC3 外放补偿' 'grep -qx "debug.mio.dolby.ddptune 3" "$ROOT/setprops" && grep -qx "DDP_TUNE 3" "$D/.runtime/service.log"'
+svc; sed -i '/^DDP_TUNE=/d' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
+ok 'DDP_TUNE：设置里没有这一项按默认 2 档' 'grep -qx "debug.mio.dolby.ddptune 2" "$ROOT/setprops" && grep -qx "DDP_TUNE 2" "$D/.runtime/service.log"'
+svc; sed -i 's/^FIX_SPAT=.*/FIX_SPAT=0/' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
+ok 'DDP_TUNE：不配合空间音频时不设置 E-AC3 补偿' '! grep -q debug.mio.dolby.ddptune "$ROOT/setprops"'
 svc; sed -i 's/^FIX_SPAT=.*/FIX_SPAT=0/' "$D/config.conf"; : > "$ROOT/setprops"; bash "$D/service.sh"
 ok 'AC4：不配合空间音频时不打开' '! grep -q debug.mio.dolby.ac4 "$ROOT/setprops"'
 new; sed -i 's/fp1/fp2/' "$ROOT/props"; start_boot; early; pfd; good_service; : > "$ROOT/setprops"; bash "$D/service.sh"
@@ -407,8 +416,8 @@ fresh_player() { # 系统播放器刚启动：内存里是原来的指令
     mkdir -p "$ROOT/system/lib64"; echo nu > "$ROOT/$NU"
     sed -i "s/^NUPLAYER_STOCK=.*/NUPLAYER_STOCK=$(h "$ROOT/$NU")/" "$D/stock.conf"
     truncate -s $((0x4300000)) "$ROOT/proc/77/mem"
-    nput d62d8 '\150\007\111\071'
-    { echo "04100000-0417b000 r--p 00000000 fe:14 2 $ROOT/$NU"; echo "0417b000-0427f000 r-xp 0007b000 fe:14 2 $ROOT/$NU"; } >> "$ROOT/proc/77/maps"
+    nput d74b0 '\150\007\111\071'
+    { echo "04100000-0417c000 r--p 00000000 fe:14 2 $ROOT/$NU"; echo "0417c000-0427f000 r-xp 0007c000 fe:14 2 $ROOT/$NU"; } >> "$ROOT/proc/77/maps"
   fi
   sed -i '/svc_debug_pid.media=/d' "$ROOT/props"; echo init.svc_debug_pid.media=77 >> "$ROOT/props"
 }
@@ -458,9 +467,9 @@ ok 'AC3：不影响稳定检查' 'grep -q STABLE "$D/.runtime/service.log"'
 # 系统播放器 12 声道
 WITH_NU=1
 NUCODE=$(od -An -v -tx1 "$HERE/patch/out/nuplayer.bin" | tr -d ' \n')
-nfixed() { [ "$(nhex d62d8)" = aaa00294 ] && [ "$(nhex 17e580 72)" = "$NUCODE" ]; }
-nclean() { [ "$(nhex d62d8)" = 68074939 ]; }
-ok '空间音频：指令表里最后才改调用的地方' '[ "$(tail -n 1 "$TPL/nuplayer.tsv" | cut -f1-3 | tr "\t" " ")" = "d62d8 68074939 aaa00294" ] && [ "$(wc -l < "$TPL/nuplayer.tsv")" = 18 ] && ! head -n 17 "$TPL/nuplayer.tsv" | cut -f1 | grep -qv ^17e5'
+nfixed() { [ "$(nhex d74b0)" = d498fe97 ] && [ "$(nhex 7d800 72)" = "$NUCODE" ]; }
+nclean() { [ "$(nhex d74b0)" = 68074939 ]; }
+ok '空间音频：指令表里最后才改调用的地方' '[ "$(tail -n 1 "$TPL/nuplayer.tsv" | cut -f1-3 | tr "\t" " ")" = "d74b0 68074939 d498fe97" ] && [ "$(wc -l < "$TPL/nuplayer.tsv")" = 18 ] && ! head -n 17 "$TPL/nuplayer.tsv" | cut -f1 | grep -qv ^7d8'
 pl; play 20
 ok '空间音频：两个库都改好' 'fixed && nfixed && plog "空间音频：OK 已修改 18 处" && plog "s OK 已修改 2 处"'
 ok '空间音频：其他位置没动' '[ "$(tr -d "\000" < "$ROOT/proc/77/mem" | wc -c)" = $((4 + 4 + $(tr -d "\000" < "$HERE/patch/out/nuplayer.bin" | wc -c))) ]'
@@ -474,10 +483,10 @@ pl; sed -i 's/^FIX_AC3=.*/FIX_AC3=0/; s/^FIX_SPAT=.*/FIX_SPAT=0/' "$D/config.con
 ok '空间音频：两个都关就什么都不改' 'untouched && nclean'
 pl; echo other > "$ROOT/$NU"; play 20
 ok '空间音频：播放器版本不同只跳过这一项' 'fixed && nclean && plog "空间音频：SKIP 系统播放器和适配的版本不同"'
-pl; nput 17e590 '\001'; play 20
-ok '空间音频：空白处不空就不改' 'fixed && nclean && [ "$(nhex 17e580)" = 00000000 ] && plog "空间音频：SKIP 内容和预期不同：17e590"'
-pl; nput d62d8 '\001'; play 20
-ok '空间音频：调用处对不上就不改' 'fixed && [ "$(nhex 17e580)" = 00000000 ] && plog "空间音频：SKIP 内容和预期不同：d62d8"'
+pl; nput 7d804 '\001'; play 20
+ok '空间音频：空白处不空就不改' 'fixed && nclean && [ "$(nhex 7d800)" = 00000000 ] && plog "空间音频：SKIP 内容和预期不同：7d804"'
+pl; nput d74b0 '\001'; play 20
+ok '空间音频：调用处对不上就不改' 'fixed && [ "$(nhex 7d800)" = 00000000 ] && plog "空间音频：SKIP 内容和预期不同：d74b0"'
 pl; echo other > "$ROOT/$PL"; play 20
 ok '空间音频：AC3 那项跳过不影响这项' 'untouched && nfixed'
 pl; for t in 20 30 40 50; do fresh_player; play $t; done
@@ -667,8 +676,8 @@ while IFS=$'	' read -r s _ _; do
   if [ "$(in_zip "$s")" = "$(unzip -p "$SRC" "$(orig "$s")" | sha256sum | cut -d' ' -f1)" ]; then same=$((same+1)); else diff="$diff ${s##*/}"; fi
 done < <(unzip -p "$ZIP" files.tsv)
 ok '补丁：其他文件和原模块完全一样' '[ "$(echo $diff | tr " " "
-" | sort | tr "
-" " ")" = "LunarisDolby.apk audio_effects_config.xml dolbycodecservice libcodec2_soft_ac4dec_dolby.so libdlbdsservice.so libdlbdsservice_dolby.so libdmshal_dolby.so libswdapaidl.so media_codecs_c2_audio.xml vendor.dolby.dms.service " ] && [ "$same" = 43 ]'
+" | LC_ALL=C sort | tr "
+" " ")" = "LunarisDolby.apk audio_effects_config.xml dolbycodecservice libcodec2_soft_ac4dec_dolby.so libcodec2_soft_ddpdec_dolby.so libdlbdsservice.so libdlbdsservice_dolby.so libdmshal_dolby.so libswdapaidl.so media_codecs_c2_audio.xml vendor.dolby.dms.service " ] && [ "$same" = 42 ]'
 ok '补丁：文件大小没变，登记表对得上' '[ "$(unzip -p "$ZIP" files.tsv | awk -F"	" -v a=$AIDL -v b=$HAL -v c=$AC4 "\$1==a||\$1==b||\$1==c{print \$3}" | sort | tr "
 " " ")" = "337721 348113 3664001 " ]'
 if command -v gcc >/dev/null; then
@@ -678,7 +687,7 @@ else
   echo '跳过  补丁：设备换算、问设备（没有 gcc）'
 fi
 if command -v gcc >/dev/null && command -v python3 >/dev/null; then
-  ok '音频信息：小程序 53 项' 'python3 "$HERE/tests/test_audioinfo.py" "$HERE/app/helper/audioinfo.c" > "$W/ai.log" 2>&1 && grep -qx "小程序合计：通过 53，失败 0" "$W/ai.log"'
+  ok '音频信息：小程序 62 项' 'python3 "$HERE/tests/test_audioinfo.py" "$HERE/app/helper/audioinfo.c" > "$W/ai.log" 2>&1 && grep -qx "小程序合计：通过 62，失败 0" "$W/ai.log"'
 else
   echo '跳过  音频信息小程序（没有 gcc 或 python3）'
 fi

@@ -13,9 +13,9 @@ else
 fi
 EXE=; [ -x "$B/clang.exe" ] && EXE=.exe
 mkdir -p out
-for h in hook hook_dms hook_ac4; do
+for h in hook hook_dms hook_ac4 hook_ddp; do
   X=; [ $h != hook ] && X=-mgeneral-regs-only   # 只用普通指令，便于核对
-  OPT=-O2; [ $h = hook_ac4 ] && OPT=-Oz
+  OPT=-O2; case $h in hook_ac4|hook_ddp) OPT=-Oz;; esac
   "$B/clang$EXE" --target=aarch64-linux-android30 $OPT -fPIC -ffreestanding -fno-builtin -fno-stack-protector \
     -fno-jump-tables -mbranch-protection=none -mno-outline-atomics -fno-asynchronous-unwind-tables -fno-unwind-tables \
     -ffunction-sections -Wall -Wextra -Werror $X -c $h.c -o out/$h.o

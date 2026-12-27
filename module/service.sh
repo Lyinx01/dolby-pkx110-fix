@@ -17,6 +17,12 @@ if is_active && [ "$(conf AC4_MC)" != 0 ] && [ "$(conf FIX_SPAT)" != 0 ]; then
     [ -n "$t" ] || t=2
     setprop debug.mio.dolby.ac4tune "$t" && echo "AC4_TUNE $t"
 fi
+# E-AC3 外放空间音频补偿档位（默认 2；只在扬声器空间音频处理时生效，播放中每 12 帧重读一次）
+if is_active && [ "$(conf FIX_SPAT)" != 0 ]; then
+    t=$(conf_tune DDP_TUNE)
+    [ -n "$t" ] || t=2
+    setprop debug.mio.dolby.ddptune "$t" && echo "DDP_TUNE $t"
+fi
 n=0
 while [ "$(getprop sys.boot_completed)" != 1 ] && [ "$n" -lt 120 ]; do n=$((n+1)); sleep 2; done
 [ "$(getprop sys.boot_completed)" = 1 ] || { echo 'BOOT_NOT_COMPLETED'; note '开机没有完成'; exit 0; }

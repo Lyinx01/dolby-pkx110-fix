@@ -1,0 +1,246 @@
+/*
+ * E-AC3 外放空间音频补偿（libcodec2_soft_ddpdec_dolby.so）：
+ *   系统空间音频用扬声器处理（debug.mio.dolby.spat=3）时，E-AC3 的 PCM 会走
+ *   SPATIALIZER 线程，不再经过杜比 DAP 音效；这里在解码器输出端补上：
+ *     - 与 AC4_TUNE 同源的响度/音色补偿（+6/7.5/9 dB、低架、560 Hz 去闷、软限幅）；
+ *     - 虚拟低频：取前左右 + LFE 的低频，软削波后整流产生 2/3 次谐波，
+ *       90 Hz 高通去掉原低频/直流，650 Hz 低通去毛刺，再混回前左右；
+ *     - 只处理 E-AC3 解码器最终 PCM，不影响耳机空间音频和普通扬声器 DAP 路径。
+ *   debug.mio.dolby.ddptune=0 关闭，1 清澈，2 贴近杜比（默认），3 高响厚实；
+ *   播放中每 12 帧重读一次，切换无需重启。多声道时跳过 LFE 的均衡（保留原 LFE），
+ *   其余声道同增益/同滤波，前左右加相同谐波以保持定位。
+ *
+ * 编译约束：-Os -mgeneral-regs-only -ffreestanding，放在 0x2c0200 之后的代码段空白区，
+ * 零重定位、零 .data/.bss；状态放在原 .bss 末尾扩展区（0x2cc0c0）。
+ */
+#include <stddef.h>
+#include <stdint.h>
+
+#ifndef LOCAL
+#define LOCAL __attribute__((visibility("hidden")))
+#endif
+
+extern LOCAL int sys_prop_get(const char *name, char *value);
+extern LOCAL int log_print(int prio, const char *tag, const char *fmt, ...);
+
+#define TAG        "DolbyFix"
+#define SETTLE     12
+#define MAX_CH     12
+#define MAX_SAMP   4096
+#ifndef DDP_CTX_ADDR
+#define DDP_CTX_ADDR 0x2cc0c0u
+#endif
+
+struct ddp_ctx {
+    uint32_t tune_mode;      /* 0 关闭 / 1 清澈 / 2 贴近杜比 / 3 高响厚实 */
+    uint32_t tune_cnt;       /* 每 SETTLE 帧重读 debug.mio.dolby.ddptune */
+    uint32_t active;         /* 滤波器状态是否对应当前这首 */
+    uint32_t last_ch;
+    uint32_t pad[4];
+    int64_t  eq_z[MAX_CH][2][2];
+    int64_t  vb_lp_z[2];     /* 110 Hz 低通，取低频基波 */
+    int64_t  vb_hp_z[2];     /* 90 Hz 高通，去整流后的直流与次低频 */
+    int64_t  vb_lp2_z[2];    /* 650 Hz 低通，去掉高频毛刺 */
+};
+
+typedef char ddp_ctx_size_check[(sizeof(struct ddp_ctx) <= 0x3c0) ? 1 : -1];
+
+static int prop_is(const char *name, char c)
+{
+    char v[92];
+    return sys_prop_get(name, v) == 1 && v[0] == c;
+}
+
+/* 只在扬声器正在处理空间音频时生效；耳机（1/2）和其它状态一律不碰 */
+static int spat_speaker(void)
+{
+    return prop_is("debug.mio.dolby.spat", '3');
+}
+
+static uint32_t read_tune(void)
+{
+    int c = 0;
+    char v[92];
+    int n = sys_prop_get("debug.mio.dolby.ddptune", v);
+    if (n == 1) c = (unsigned char)v[0];
+    return (c >= '1' && c <= '3') ? (uint32_t)(c - '0') : 0u;
+}
+
+static __attribute__((noinline)) int16_t soft_limit(int32_t v)
+{
+    const int32_t T = 29491;
+    const int32_t K = 3276;
+    int32_t av = v < 0 ? -v : v;
+    if (av > T) {
+        int32_t d = av - T;
+        av = T + (int32_t)(((int64_t)K * d) / (d + K));
+        v = v < 0 ? -av : av;
+    }
+    return (int16_t)v;
+}
+
+static inline int32_t clamp16(int32_t v)
+{
+    if (v > 32767) return 32767;
+    if (v < -32768) return -32768;
+    return v;
+}
+
+/* 48 kHz 双级 Q28 Biquad，与 hook_ac4.c 的 AC4_TUNE 完全相同（[b0,b1,b2,-a1,-a2]） */
+static const int32_t tune_bq[3][2][5] = {
+    {
+        { 536914812, -1054179066, 517548256, 528358889, -260030172 },
+        { 265064826,  -508547880, 244852449, 508547880, -241481818 }
+    },
+    {
+        { 637847549, -1252010166, 614531283, 527984297, -259672331 },
+        { 264135618,  -506062731, 243289816, 506062731, -238989977 }
+    },
+    {
+        { 758521736, -1487648746, 729603993, 527858858, -259550313 },
+        { 263502508,  -505809833, 243621033, 505809833, -238688085 }
+    }
+};
+
+/* 虚拟低频滤波器：110 Hz / Q0.707 低通、90 Hz / Q0.707 高通、650 Hz / Q0.707 低通 */
+static const int32_t vb_lp_bq[5]  = { 13773, 27546, 13773, 531404890, -263024526 };
+static const int32_t vb_hp_bq[5]  = { 266208568, -532417136, 266208568, 532398662, -264000154 };
+static const int32_t vb_lp2_bq[5] = { 458014, 916027, 458014, 504606234, -238002833 };
+
+/* 每档的谐波驱动与混入量（Q8）：1 清澈 / 2 贴近杜比 / 3 高响厚实 */
+static const int32_t vb_drive_q8[3] = { 384, 448, 512 };
+static const int32_t vb_mix_q8[3]   = { 96, 112, 144 };
+
+static inline int64_t bq_run(int64_t z[2], const int32_t c[5], int64_t x)
+{
+    int64_t y = (c[0] * x + z[0]) >> 28;
+    int64_t z0 = c[1] * x + c[3] * y + z[1];
+    int64_t z1 = c[2] * x + c[4] * y;
+    z[0] = z0;
+    z[1] = z1;
+    return y;
+}
+
+static void reset_filters(struct ddp_ctx *ctx)
+{
+    volatile uint8_t *p = (volatile uint8_t *)&ctx->eq_z[0][0][0];
+    size_t n = sizeof(struct ddp_ctx) - offsetof(struct ddp_ctx, eq_z);
+    while (n--)
+        *p++ = 0;
+}
+
+static void process_pcm(struct ddp_ctx *ctx, int16_t *pcm, uint32_t ns, uint32_t ch, uint32_t mode)
+{
+    const int32_t *bq0 = tune_bq[mode - 1][0];
+    int32_t drive = vb_drive_q8[mode - 1];
+    int32_t mix = vb_mix_q8[mode - 1];
+    int lfe = (ch >= 6) ? 3 : -1;
+
+    for (uint32_t s = 0; s < ns; s++) {
+        int16_t *frame = pcm + (size_t)s * ch;
+        int32_t eqv[MAX_CH];
+
+        /* 1) 响度/音色：每声道独立两级 Biquad；LFE 保持原样，避免低频被叠到过载 */
+        for (uint32_t c = 0; c < ch; c++) {
+            if ((int)c == lfe) {
+                eqv[c] = frame[c];
+                continue;
+            }
+            int64_t x = (int64_t)frame[c] * 4096;
+            int64_t *z = ctx->eq_z[c][0];
+            const int32_t *co = bq0;
+            for (int st = 0; st < 2; st++, z += 2, co += 5)
+                x = bq_run(z, co, x);
+            eqv[c] = (int32_t)((x + 2048) >> 12);
+        }
+
+        /* 2) 虚拟低频：前左右（多声道再加 LFE 一半）→ 低通取基波 → 软削波 + 整流 → 高通去直流 → 低通去毛刺 */
+        int32_t e0 = soft_limit(eqv[0]);
+        int32_t e1 = ch > 1 ? soft_limit(eqv[1]) : e0;
+        int32_t src = clamp16((e0 + e1) >> 1);
+        if (lfe >= 0)
+            src = clamp16(src + (soft_limit(eqv[lfe]) >> 1));
+
+        int64_t y = bq_run(ctx->vb_lp_z, vb_lp_bq, (int64_t)src * 4096);
+        int32_t b = clamp16((int32_t)(y >> 12));
+        int32_t d = soft_limit((int32_t)(((int64_t)b * drive) >> 8));
+        int32_t rect = d < 0 ? -d : d;
+        y = bq_run(ctx->vb_hp_z, vb_hp_bq, (int64_t)rect * 4096);
+        int32_t h = clamp16((int32_t)(y >> 12));
+        y = bq_run(ctx->vb_lp2_z, vb_lp2_bq, (int64_t)h * 4096);
+        int32_t h2 = clamp16((int32_t)(y >> 12));
+        int32_t add = (int32_t)(((int64_t)h2 * mix) >> 8);
+
+        /* 3) 混回前左右（相同谐波，保持声像），最后软限幅 */
+        for (uint32_t c = 0; c < ch; c++) {
+            if ((int)c == lfe)
+                continue;               /* LFE 不参与均衡也不软限幅，原样保留 */
+            int32_t v = eqv[c];
+            if (c == 0 || c == 1)
+                v += add;
+            frame[c] = soft_limit(v);
+        }
+    }
+}
+
+static __attribute__((noinline, used)) void ddp_body(char *self)
+{
+    if (!self)
+        return;
+    char *client = *(char **)(self + 0x158);
+    if (!client)
+        return;
+    struct ddp_ctx *ctx = (struct ddp_ctx *)DDP_CTX_ADDR;
+
+    if (!spat_speaker()) {
+        ctx->active = 0;
+        return;
+    }
+    if (ctx->tune_cnt == 0) {
+        uint32_t m = read_tune();
+        ctx->tune_cnt = SETTLE - 1;
+        if (m != ctx->tune_mode) {
+            ctx->tune_mode = m;
+            ctx->active = 0;
+            log_print(4, TAG, "DDP tune: %u", m);
+        }
+    } else {
+        ctx->tune_cnt--;
+    }
+    uint32_t mode = ctx->tune_mode;
+    if (!mode) {
+        ctx->active = 0;
+        return;
+    }
+
+    int32_t ch = *(int32_t *)(client + 0x4c);
+    int32_t ns = *(int32_t *)(client + 0x40);
+    int16_t *pcm = *(int16_t **)(client + 0x20);
+    if (!pcm || ch < 1 || ch > MAX_CH || ns <= 0 || ns > MAX_SAMP)
+        return;
+    if (!ctx->active || ctx->last_ch != (uint32_t)ch) {
+        reset_filters(ctx);
+        ctx->last_ch = (uint32_t)ch;
+        ctx->active = 1;
+    }
+    process_pcm(ctx, pcm, (uint32_t)ns, (uint32_t)ch, mode);
+}
+
+#ifdef __aarch64__
+__attribute__((naked, section(".text.entry"))) void hook_entry(void)
+{
+    __asm__("sub sp, sp, #0x20\n\t"
+            "stp x29, x30, [sp, #0x10]\n\t"
+            "ldrb w9, [sp, #0x20]\n\t"        /* 原调用点的第 9 个参数（preSpatializer） */
+            "strb w9, [sp, #0x00]\n\t"
+            "bl orig_process\n\t"                 /* AProcessor::process */
+            "cbnz w0, 1f\n\t"
+            "mov x0, x20\n\t"                 /* C2SoftDdpDec::this */
+            "bl ddp_body\n\t"
+            "mov w0, #0\n\t"
+            "1:\n\t"
+            "ldp x29, x30, [sp, #0x10]\n\t"
+            "add sp, sp, #0x20\n\t"
+            "ret");
+}
+#endif

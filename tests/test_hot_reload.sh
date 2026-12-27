@@ -219,6 +219,7 @@ ok '热重载：写入本次开机就绪标记' '[ "$(cat "$P/ready")" = boot1 ]
 ok '热重载：两份清单变成模块版本' 'manifests_ours'
 ok '热重载：53 个文件全部加载且标签正确' '[ "$(wc -l < "$ROOT/loaded-targets")" -ge 53 ] && grep -q "文件已热挂载：53 个" "$ROOT/out"'
 ok '热重载：启动三个杜比服务' '[ "$(launches)" = 3 ]'
+ok '热重载：写入 E-AC3 外放补偿默认 2 档' '[ "$(getprop debug.mio.dolby.ddptune)" = 2 ] && grep -qx "DDP_TUNE 2" "$ROOT/out"'
 ok '热重载：说明更新为已生效' 'grep -qF "description=[已生效]" "$D/module.prop"'
 ok '热重载：不触发重启' '[ ! -e "$ROOT/reboots" ]'
 

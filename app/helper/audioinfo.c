@@ -6,6 +6,8 @@
 //   ac4cfg                                     读取当前 AC4 IMS 与调音设置（ac4cfg <ims> <tune> <mc>）
 //   set_ac4ims <0|1>                           实时切换 debug.mio.dolby.ac4ims 并写入 config.conf
 //   set_ac4tune <0|1|2|3>                      实时切换 debug.mio.dolby.ac4tune 并写入 config.conf
+//   ddpcfg                                     读取 E-AC3 扬声器空间音频补偿档位（ddpcfg <0..3>）
+//   set_ddptune <0|1|2|3>                      实时切换 debug.mio.dolby.ddptune 并写入 config.conf
 //   files <进程>                               该应用和系统播放服务在公共存储里开着的音频文件（只给编号，不给名字）
 //   open <进程> <描述符> <编号>                 把其中一个文件以只读方式交给 App 去认格式
 //   quiet                                      关掉“杜比后台服务”那条通知
@@ -660,6 +662,14 @@ static void ac4cfg(int s) {
     send_text(s, out);
 }
 
+static void ddpcfg(int s) {
+    char v[96], out[32];
+    prop_get("debug.mio.dolby.ddptune", v, sizeof v);
+    int tune = (v[0] >= '0' && v[0] <= '3' && !v[1]) ? (v[0] - '0') : 0;
+    snprintf(out, sizeof out, "ddpcfg %d\n", tune);
+    send_text(s, out);
+}
+
 static void serve(int s) {
     struct ucred who;
     socklen_t wl = sizeof who;
@@ -697,6 +707,11 @@ static void serve(int s) {
     } else if (!strncmp(q, "set_ac4tune ", 12) && q[12] >= '0' && q[12] <= '3' && !q[13]) {
         prop_set("debug.mio.dolby.ac4tune", q + 12);
         save_conf("AC4_TUNE", q + 12);
+        send_text(s, "ok\n");
+    } else if (!strcmp(q, "ddpcfg")) ddpcfg(s);
+    else if (!strncmp(q, "set_ddptune ", 12) && q[12] >= '0' && q[12] <= '3' && !q[13]) {
+        prop_set("debug.mio.dolby.ddptune", q + 12);
+        save_conf("DDP_TUNE", q + 12);
         send_text(s, "ok\n");
     } else if (!strcmp(q, "spatial")) spatial(s);
     else if (!strcmp(q, "headpose")) headpose(s);

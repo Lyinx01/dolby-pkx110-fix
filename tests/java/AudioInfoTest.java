@@ -273,6 +273,8 @@ public class AudioInfoTest {
         eq("ac4cfg 正常：IMS=0 TUNE=2 MC=1", java.util.Arrays.toString(AudioDump.parseAc4Cfg("ac4cfg 0 2 1\n")), "[0, 2, 1]");
         eq("ac4cfg 正常：IMS=1 TUNE=3 MC=0", java.util.Arrays.toString(AudioDump.parseAc4Cfg("ac4cfg 1 3 0")), "[1, 3, 0]");
         eq("ac4cfg 越界/非法：返回 null", AudioDump.parseAc4Cfg("ac4cfg 2 2 1") == null && AudioDump.parseAc4Cfg("ac4cfg 0 4 1") == null && AudioDump.parseAc4Cfg("") == null, true);
+        eq("ddpcfg 正常：0/2/3", AudioDump.parseDdpCfg("ddpcfg 0\n") == 0 && AudioDump.parseDdpCfg("ddpcfg 2") == 2 && AudioDump.parseDdpCfg("ddpcfg 3\n") == 3, true);
+        eq("ddpcfg 越界/非法：返回 null", AudioDump.parseDdpCfg("ddpcfg 4") == null && AudioDump.parseDdpCfg("ddpcfg -1") == null && AudioDump.parseDdpCfg("ac4cfg 2") == null && AudioDump.parseDdpCfg("ddpcfg") == null && AudioDump.parseDdpCfg("") == null && AudioDump.parseDdpCfg(null) == null, true);
         // 11b. 展开的通知最多 10 行（真机截图量出每行约 18 个汉字宽）：各种长的情况都不能超
         String[] devs = {"OPPO Enco X3", "手机扬声器", "Sony WH-1000XM5 Headphones"};
         String[] bts = {"LHDC V5 24bit/192kHz", "AptX Adaptive 24bit/96kHz", null};

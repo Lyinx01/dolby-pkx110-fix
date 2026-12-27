@@ -1,5 +1,12 @@
 # 更新修复日志
 
+## PKX110 1.3.8-pkx110（2026-12-27，E-AC3 扬声器空间音频外放补偿）
+
+- 为 E-AC3 解码器 `libcodec2_soft_ddpdec_dolby.so` 增加外放空间音频补偿（`patch/hook_ddp.c`）：仅当系统空间音频由扬声器处理（`debug.mio.dolby.spat=3`）时生效，在解码后的最终 PCM 上做与 AC-4 IMS 同源的 48 kHz Q28 双级 Biquad 响度/音色补偿，并把前左右（多声道再加入一半 LFE）经 110 Hz 低通、软削波、90–650 Hz 带通生成虚拟低频谐波按比例混回前左右，最后软限幅；原 LFE 声道保持原样不参与均衡和限幅。
+- 新增 `config.conf` 的 `DDP_TUNE`（`0` 关 / `1` 清澈 / `2` 贴近杜比默认 / `3` 高响厚实；`debug.mio.dolby.ddptune`），播放中每 12 帧重读，切档或声道变化时清零滤波器；只在 `FIX_SPAT` 开启时由 `service.sh` 和 NoMount 热重载写入属性，模块「操作」页显示当前档位。
+- 杜比 App 高级页新增「E-AC3 外放空间音频补偿」卡片（`DdpSettingsRow.java`）：开关 + 4 档分段切换，实时生效并持久化到 `config.conf`；`audioinfo` 新增 `ddpcfg` 与 `set_ddptune <0|1|2|3>` 命令，升级模块时由 `customize.sh` 保留旧 `DDP_TUNE` 设置。
+- 重编 APK（`versionCode 26` / `AlphaDroid-port-3.1.3-20261227`）与 `audioinfo`，`module.prop` 版本升至 `1.3.8-pkx110` / `versionCode 133`；补充 E-AC3 hook 的原生 C 测试（18 项）与 AArch64 仿真测试，`tests/simulate.sh` 更新旧版播放器偏移与新增配置断言，`tests/test_hot_reload.sh` 补充热重载写入 `ddptune` 检查。
+
 ## PKX110 1.3.7-pkx110（2026-12-27，NoMount 保护后热重载）
 
 - NoMount 模式下保护触发后，点模块「操作（执行）」不再只提示按音量上键重启：`action.sh` 会调用 NoMount 直接热重载——重新设置 53 个模块文件的 SELinux 标签、用 `nm module load` 加载并逐文件校验，缺原厂清单时用 `nm rule add` 热挂两份 VINTF 清单，随后停下旧服务、按配置写入 AC4 属性并启动 `mio-dolby-hidl` / `mio-dolby-dms` / `mio-dolby-codec`。

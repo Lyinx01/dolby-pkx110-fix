@@ -59,6 +59,16 @@ elif [ "$(getprop debug.mio.dolby.ac4mc)" = 12 ]; then
     echo "AC4：耳机空间音频开着时输出 7.1.4（12 声道）；没有对象的（IMS）$i，$t"
 elif [ "$(getprop debug.mio.dolby.ac4mc)" = 6 ]; then echo 'AC4：耳机空间音频开着时输出 5.1'
 else echo 'AC4：本次开机没打开多声道（模块本次没生效，或开机脚本还没跑）'; fi
+if [ "$(conf DDP_TUNE)" = 0 ]; then d='关'
+else
+    case "$(getprop debug.mio.dolby.ddptune)" in
+        1) d='1（清澈）' ;;
+        2) d='2（贴近杜比）' ;;
+        3) d='3（高响厚实）' ;;
+        *) d='本次开机还没设置（模块本次没生效，或开机脚本还没跑）' ;;
+    esac
+fi
+echo "E-AC3 外放空间音频：$d（仅在扬声器空间音频处理时生效）"
 if [ "$(conf AUDIO_INFO)" = 0 ]; then echo '音频信息：设置为不提供'
 elif [ "$(getprop init.svc.mio-dolby-info)" = running ]; then echo '音频信息：后台小程序正常'
 else echo "音频信息：后台小程序没在运行；$(tail -n 1 "$R/audioinfo.log" 2>/dev/null)"; fi

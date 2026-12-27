@@ -4,15 +4,15 @@
 [![Release](https://github.com/yuxueyin/dolby-pkx110-fix/actions/workflows/release.yml/badge.svg)](https://github.com/yuxueyin/dolby-pkx110-fix/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-本仓库适配 **PKX110_17.0.1.201(CN01) · Android 17（SDK 37）· KernelSU（支持 initrc）· Hybrid Mount 6.2.6**。基于科比原模块和 Andrea-lyz 的 PJZ110 v1.3.3。 [上游源码](https://github.com/Andrea-lyz/dolby-pjz110-fix/tree/v1.3.3)
+本仓库适配 **PKX110_17.0.2.300(CN01) · Android 17（SDK 37）· KernelSU（支持 initrc）· Hybrid Mount 6.2.6+ / NoMount 2.3.1+**。基于科比原模块和 Andrea-lyz 的 PJZ110 v1.3.3。 [上游源码](https://github.com/Andrea-lyz/dolby-pjz110-fix/tree/v1.3.3)
 
-模块 ID 为 `dolby_pkx110_fix`，版本沿用 `1.3.3`（`versionCode 127`）。适配保留原厂 OPLUS 空间音频库和 Dolby Vision 配置，仅向原厂音效 XML 增加杜比 DAP。
+模块 ID 为 `dolby_pkx110_fix`，当前版本 `1.3.8-pkx110`（`versionCode 133`）。适配保留原厂 OPLUS 空间音频库和 Dolby Vision 配置，仅向原厂音效 XML 增加杜比 DAP。
 
 Git 源码树保存补丁、脚本和测试。Release ZIP 含模块运行时所需的杜比和 OEM 文件，版权归原作者及厂商所有。复现构建使用科比原模块底包及对应 ROM 的文件。 [原模块底包](https://github.com/Andrea-lyz/dolby-pjz110-fix/releases/tag/upstream-base)
 
 ## 下载、安装与更新
 
-从 [PKX110 v1.3.3 Release](https://github.com/yuxueyin/dolby-pkx110-fix/releases/tag/pkx110-v1.3.3) 下载模块 ZIP 和 SHA-256 校验文件，在 KernelSU 中从本地安装并重启。等约两分钟，模块「操作」页应显示已加载 53 个文件，稳定检查应显示 `STABLE`。
+从 [Releases](https://github.com/yuxueyin/dolby-pkx110-fix/releases) 下载最新模块 ZIP 和 SHA-256 校验文件，在 KernelSU 中从本地安装并重启。等约两分钟，模块「操作」页应显示已加载 53 个文件，稳定检查应显示 `STABLE`。
 
 同一 ROM 更新时，在 KernelSU 选择新版 ZIP 覆盖安装。OTA 后模块会按 ROM 指纹停用，等对应系统版本完成适配再安装。 [更新和适配指南](docs/updates.md)
 
@@ -35,6 +35,7 @@ Git 源码树保存补丁、脚本和测试。Release ZIP 含模块运行时所�
    - 播放中切换耳机/扬声器自动在 7.1.4 与双声道间热切换；支持 `debug.mio.dolby.ac4mc` 动态控制（开机由 `config.conf` 的 `AC4_MC` 控制）。
    - 没有对象的 AC-4（如 QQ音乐、Amazon Music 的 IMS 预渲染双耳立体声）：第一帧解完看 OAMD，只有前左右两个床时由 `config.conf` 的 `AC4_IMS`（默认 `0`）决定这首怎么交（从第一帧起定下，不中途切换，避免播放器炸音）——`0` 只交 2 声道，原样送出杜比做好的双耳声，不做二次虚拟化；`1` 交 12 声道、左右放在前左右，由手机空间音频渲染成两只前方虚拟音箱（转头有效）。
    - **AC-4 IMS 实时内置调音**（`config.conf` 的 `AC4_TUNE`，默认 `2`）：仅对没有对象的 AC-4（IMS）生效，不影响有对象的 7.1.4 A-JOC；在软限幅前对左右声道施加完全一致的 48 kHz 双级 Q28 整数 Biquad EQ（`0` 关 / `1` 清澈均衡 +6 dB / `2` 贴近杜比动态 EQ +7.5 dB / `3` 高响厚实 +9 dB），补偿 Atmos `-18 LUFS` 响度与绕过杜比 DAP 的低频/去闷差异，100% 保持原双耳 ILD/ITD 声像。`AC4_IMS` 与 `AC4_TUNE` 均可在杜比 App「高级」页实时切换（并同步持久化到 `config.conf`）。
+   - **E-AC3 扬声器空间音频外放补偿**（`patch/hook_ddp.c`，`config.conf` 的 `DDP_TUNE`，默认 `2`）：仅在扬声器正在处理空间音频（`debug.mio.dolby.spat=3`）时生效，不影响耳机模式与 `spat!=3`；在 E-AC3 解码后的最终 PCM 上做同源 48 kHz Q28 双级 Biquad 响度/音色补偿，并把前左右（多声道再加一半 LFE）经 110 Hz 低通、软削波和 90–650 Hz 带通生成虚拟低频谐波混回前左右，最后软限幅；LFE 原样保留。档位 `0` 关 / `1` 清澈 / `2` 贴近杜比 / `3` 高响厚实，播放中每 12 帧重读属性，切档或声道变化时重置滤波器；杜比 App「高级」页可实时开关和切换并持久化到 `config.conf`。
 2. **修复 AC-4 解码服务随机崩溃**（`build.py` / `AC4DEC_FIX`）
    - 修复 `libcodec2_soft_ac4dec_dolby.so` 误调 E-AC-3 同名符号 `initexecparams` / `displaybanner` 导致越界写坏内存的问题。
 3. **配合系统空间音频与 AC-3 / E-AC-3 支持**（`patch/nuplayer.S`、`patch/hook_dms.c`、`patch/hook.c`、`module/player.sh`、`module/spat.sh`）
@@ -50,6 +51,7 @@ Git 源码树保存补丁、脚本和测试。Release ZIP 含模块运行时所�
    - 源音轨码率可从本地文件或系统提取器读取。只收到 PCM 时，通知用播放音轨的采样率、声道数和每个样本占用的位数计算「PCM 流速」。例如 44.1 kHz、双声道、16 位对应约 1411 kbps；此时源音轨的编码格式和压缩码率可能仍未知。
    - 新增“通知显示音频信息”（蓝牙编码、解码器、声道、位深、采样率、空间音频/杜比状态及当前音效场景）；区分 AC4 IMS 与 AC4 A-JOC（读文件头 `dac4`，A-JOC 显示对象数；读不到文件时按解码器第一帧 `objects` 判断标 IMS；`AC4_IMS=1` 时声道行显示 `2 → 7.1.4 → 空间音频 → 2`）；只认真在解码的 AC4 解码器、真在用系统播放器的应用，不再显示备着的解码器或别的应用暂停着的歌。
    - **高级页新增「AC4 全景声（IMS）」实时设置卡片**（`Ac4SettingsRow.java`）：提供「IMS 交给空间音频」开关（默认关，切歌生效）与「IMS 调音」4 档分段切换（关闭 / `1 清澈` / `2 杜比` / `3 浓郁`，默认 `2`，播放中约 0.5 秒实时生效）；经 `audioinfo` 新增的固定命令 `ac4cfg`、`set_ac4ims <0|1>`、`set_ac4tune <0|1|2|3>`（仅认杜比 App UID）即时 `setprop` 并原子持久化到 `config.conf`。
+   - **高级页新增「E-AC3 外放空间音频补偿」实时设置卡片**（`DdpSettingsRow.java`）：提供总开关与「关闭 / `1 清澈` / `2 贴近杜比` / `3 高响厚实`」4 档（默认 `2`），仅在系统空间音频用扬声器处理时生效；经 `audioinfo` 的 `ddpcfg`、`set_ddptune <0|1|2|3>`（仅认杜比 App UID）即时 `setprop debug.mio.dolby.ddptune` 并持久化到 `config.conf`。
    - 按应用切换音效改看正在播放的应用：切到后台继续放不再退回默认；停止播放后回到可设置的「默认音效」。
    - 修复主页音效轮播上下滑动时把音效改回“动态”；均衡器曲线改为长按控制点后拖动，避免滚动时误触。
 6. **头部追踪 3D 可视化页**（`app/src/org/lunaris/dolby/headtrack/`、`app/src/org/lunaris/dolby/info/SpatialBridge.java`）

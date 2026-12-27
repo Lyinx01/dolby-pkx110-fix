@@ -186,6 +186,23 @@ public final class AudioDump {
         }
     }
 
+    /**
+     * 解析后台小程序 ddpcfg 命令的回答（"ddpcfg <tune 0..3>"）。
+     * 格式不对返回 null。
+     */
+    public static Integer parseDdpCfg(String text) {
+        if (text == null) return null;
+        String[] w = text.trim().split("\\s+");
+        if (w.length < 2 || !w[0].equals("ddpcfg")) return null;
+        try {
+            int tune = Integer.parseInt(w[1]);
+            if (tune < 0 || tune > 3) return null;
+            return tune;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     /** 把只是备着、没在解码的 AC4 解码器从名单里去掉。 */
     public static List<String> dropIdleAc4(List<String> names, String ac4Answer) {
         if (!ac4Idle(ac4Answer)) return names;

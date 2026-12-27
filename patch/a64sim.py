@@ -177,6 +177,12 @@ class Cpu:
                 v = (v & 0xffff) << n
             elif k == 'sxtw':
                 v = (s64((v & 0xffffffff) << 32) >> 32) << n
+            elif k in ('sxth', 'sxtb', 'uxth', 'uxtb'):
+                bits = 16 if k.endswith('h') else 8
+                v &= (1 << bits) - 1
+                if k.startswith('s') and (v >> (bits - 1)):
+                    v -= 1 << bits
+                v <<= n
             else:
                 raise SystemExit('没实现的移位 ' + k)
         return v
@@ -243,12 +249,25 @@ class Cpu:
                 else:
                     r = (s64(val << (64 - w)) >> (64 - w + n))
                 s.p(a[0], r & mask)
+            elif op in ('sxth', 'sxtb', 'uxth', 'uxtb'):
+                bits = 16 if op.endswith('h') else 8
+                v = s.g(a[1]) & ((1 << bits) - 1)
+                if op.startswith('s') and (v >> (bits - 1)):
+                    v -= 1 << bits
+                s.p(a[0], v & mask)
             elif op == 'ubfx':
                 lsb, width = imm(a[2]), imm(a[3])
                 s.p(a[0], (s.g(a[1]) >> lsb) & ((1 << width) - 1))
             elif op == 'ubfiz':
                 lsb, width = imm(a[2]), imm(a[3])
                 s.p(a[0], ((s.g(a[1]) & ((1 << width) - 1)) << lsb) & mask)
+            elif op in ('sbfiz', 'sbfx'):
+                lsb, width = imm(a[2]), imm(a[3])
+                v = s.g(a[1]) & ((1 << width) - 1)
+                if v >> (width - 1):
+                    v -= 1 << width
+                v = (v << lsb) if op == 'sbfiz' else (v >> lsb)
+                s.p(a[0], v & mask)
             elif op == 'madd':
                 s.p(a[0], (s.g(a[3]) + s.g(a[1]) * s.g(a[2])) & mask)
             elif op in ('smaddl', 'umaddl'):
