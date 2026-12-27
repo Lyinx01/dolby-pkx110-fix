@@ -43,6 +43,7 @@ Git 源码树保存补丁、脚本和测试。Release ZIP 含模块运行时所�
 4. **Hybrid Mount 与开机保护**（`module/`）
    - KernelSU initrc 在开机早期只读挂载 VINTF 清单，Hybrid Mount 挂载普通模块文件。如 OverlayFS 覆盖了清单的父目录，启动前检查会从已验证的只读副本恢复清单。
    - 只有文件、SELinux 标签和清单全部核验通过后才启动杜比服务。开机失败或系统更新会自动停用模块。
+   - NoMount 下保护停用后，点模块「操作（执行）」会尝试用 `nm rule add` / `nm module load` 当场热重载并启动杜比服务，成功即本次开机生效；失败会回滚并保留原“按音量上键解除保护后重启”兜底。
    - 崩溃自动存档（`crash.sh`、`codeclog.sh`）。
 5. **杜比 App 修复与实时音频信息通知**（`app/src/`、`app/helper/audioinfo.c`）
    - 修复切场景与“按设备记忆音效”把未修改项覆盖为“关”、破坏场景出厂调音的问题。

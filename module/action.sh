@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# 查看状态；保护触发后可以在这里解除。
+# 查看状态；保护触发后可以在这里解除，NoMount 下优先直接热重载。
 M=${0%/*}
 . "$M/common.sh"
 R="$M/.runtime"
@@ -64,6 +64,7 @@ elif [ "$(getprop init.svc.mio-dolby-info)" = running ]; then echo '音频信息
 else echo "音频信息：后台小程序没在运行；$(tail -n 1 "$R/audioinfo.log" 2>/dev/null)"; fi
 show '早期检查' "$P/early.log"
 show '启动前检查' "$P/gate.log"
+show '热重载' "$R/hot-reload.log"
 show '文件加载' "$R/post-fs-data.log"
 show '稳定检查' "$R/service.log"
 show '系统播放器' "$R/player.log"
@@ -77,6 +78,20 @@ echo '—— 近期相关错误'
 [ -e "$P/blocked" ] || exit 0
 echo
 echo "【保护已触发】$(cat "$P/blocked")"
+if [ "$(meta_kind)" = nomount ]; then
+    nmprob=$(nomount_problem)
+    if [ -n "$nmprob" ]; then
+        echo "NoMount 当前不可用：$nmprob"
+    elif hot_reload; then
+        echo
+        echo '已用 NoMount 热重载：模块文件和两份清单已重新挂上，杜比服务已启动。'
+        echo '本次开机现在已生效，不用重启；下次开机仍按原来的保护流程检查。'
+        exit 0
+    else
+        echo "热重载没有成功：${hot_err:-未知原因}"
+        echo '已撤回本次热重载，保护状态保持不变。'
+    fi
+fi
 echo '8 秒内按音量上键：解除保护，下次开机再试一次'
 echo '不按，或按音量下键：保持停用'
 key=$("$BB" timeout 8 getevent -lqc 2 2>/dev/null | grep -m1 -oE 'KEY_VOLUME(UP|DOWN)')

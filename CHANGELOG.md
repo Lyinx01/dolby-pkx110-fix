@@ -1,5 +1,12 @@
 # 更新修复日志
 
+## PKX110 1.3.7-pkx110（2026-12-27，NoMount 保护后热重载）
+
+- NoMount 模式下保护触发后，点模块「操作（执行）」不再只提示按音量上键重启：`action.sh` 会调用 NoMount 直接热重载——重新设置 53 个模块文件的 SELinux 标签、用 `nm module load` 加载并逐文件校验，缺原厂清单时用 `nm rule add` 热挂两份 VINTF 清单，随后停下旧服务、按配置写入 AC4 属性并启动 `mio-dolby-hidl` / `mio-dolby-dms` / `mio-dolby-codec`。
+- 热重载成功会清除 `/metadata/.../blocked`、`boot_try`、`skip_mount` 并写入本次开机 `ready` / `bound`，本次开机立即生效；下次开机仍走原有 `early.sh` / `gate.sh` / `service.sh` 保护流程。
+- 任一环节失败会撤回本次新加的清单规则、卸载本次新加载的模块文件（热重载前文件已就位时不动）并停掉已启动的服务，保持原保护停用状态；随后仍保留原来的“8 秒内按音量上键解除保护、重启再试”兜底。NoMount 自身已停用/保护触发、系统指纹变化、模块文件或清单损坏时不会强行热重载。
+- 新增 `tests/test_hot_reload.sh`（21 项）：覆盖保护后重启热重载、当前开机已挂载直接恢复服务、加载失败/服务启动失败/清单规则失败回滚、NoMount 保护中拒绝热重载、系统指纹变化拒绝热重载。
+
 ## PKX110 1.3.6-pkx110（2026-12-20，17.0.2.300 / 多元模块适配）
 
 - 合并上游 1.3.4 的音频信息通知修复（`AudioDump`、`AudioInfo`、`AudioNames`、`AudioText`），并重编杜比 App `classes4.dex`（清单版本 25 / `AlphaDroid-port-3.1.3-20261209`）。
