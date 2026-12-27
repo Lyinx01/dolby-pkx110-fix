@@ -38,6 +38,7 @@ extern LOCAL int log_print(int prio, const char *tag, const char *fmt, ...);
 #define LIM_D      24            /* 0.5 ms 前瞻/延迟（48 kHz） */
 #define LIM_MAX    27853         /* 峰值门限 0.85 FS，留 ~1.4 dB 余量避免破音 */
 #define LIM_ONE    65536         /* Q16 增益 1.0 */
+#define DDP_TRIM_Q12 2584        /* 响度总增益统一压低 4.0 dB（2584/4096 = 0.631）；三档同比例保留音色/档位差 */
 
 struct ddp_ctx {
     uint32_t magic;          /* CTX_MAGIC：校验扩展 .bss 已初始化 */
@@ -208,6 +209,14 @@ static void process_pcm(struct ddp_ctx *ctx, int16_t *pcm, uint32_t ns, uint32_t
         int32_t add = (int32_t)(((int64_t)h2 * mix) >> 8);
         if (ch > 0) ov[0] += add;
         if (ch > 1) ov[1] += add;
+
+        /* 2b) E-AC3 这边 EQ 的响度增益偏高（原为 AC-4 IMS 安静信号设计），
+           统一压低 4 dB；只缩非 LFE，虚拟低频也同比缩放，三档相对关系不变 */
+        for (uint32_t c = 0; c < ch; c++) {
+            if ((int)c == lfe)
+                continue;
+            ov[c] = (int32_t)(((int64_t)ov[c] * DDP_TRIM_Q12 + 2048) >> 12);
+        }
 
         /* 3) 前瞻限幅：环形缓冲延迟 LIM_D-1 个样本，取整段窗口峰值算目标增益；
            增益比峰值输出提前约 0.5 ms 下落（快起），峰值过后约 21 ms 平滑恢复（慢放），

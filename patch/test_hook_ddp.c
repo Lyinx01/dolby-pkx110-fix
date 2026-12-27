@@ -171,7 +171,7 @@ int main(void) {
     CHECK(g_ctx.lim_g == LIM_ONE, "quiet signal keeps unity limiter gain");
     int qpeak = 0;
     for (int i = 0; i < 4096; i++) { int v = abs(pcm[i]); if (v > qpeak) qpeak = v; }
-    CHECK(qpeak > 1000, "quiet signal still receives EQ gain");
+    CHECK(qpeak > 600, "quiet signal still receives EQ gain after -4dB trim");
 done:
     printf("%d/%d passed\n", total - fails, total);
     return fails ? 1 : 0;
