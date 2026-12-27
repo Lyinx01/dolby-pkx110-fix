@@ -1,5 +1,12 @@
 # 更新修复日志
 
+## PKX110 1.3.10-pkx110（2026-12-27，修复开启 E-AC3 补偿仍崩溃：状态区 load_bias 相对寻址）
+
+- 根据实机 tombstone 定位到 1.3.8/1.3.9 开启补偿后崩溃的真正原因：`dolbycodecservice`（线程 `by.eac3.decoder`）`SIGSEGV (SEGV_MAPERR)` 读取地址 `0x2cc0c0`，`pc=0x75f015d2b4`（库基址 `0x75f0131000` + `0x2c02b4`）。hook 用整数常量 `(struct ddp_ctx *)0x2cc0c0u` 访问状态区，编译器生成了 `movz/movk` 绝对地址，库被加载到高地址后直接读低地址 `0x2cc0c0` 必崩；关闭补偿时 1.3.9 完全绕开状态区所以不崩。
+- 修复：状态区改为在 `hook_ddp.ld` 里用 `NOBITS` 输出段 `.bss.ctx` 固定在 `0x2cc0c0`，C 代码以 hidden 符号 `ddp_ctx_mem` 引用，编译为 `adr/adrp` 页相对寻址（自动带 load_bias），无 `.got`、零重定位；`hook_ddp.bin` 1428 字节，sha256 `cd56e4bc42fb1940ace18ef3c26c459ebbdaabfa26c4befe63ebde91ae7c296f`。
+- `patch/run_hook_ddp.py` 的 AArch64 仿真改为按真机实测基址 `0x75f0131000` 加载（非零 load_bias），今后会直接拦住绝对地址错误；`build.py` 更新 hook SHA 与补丁库哈希（`040835e7...576cf`）；`module.prop` 升至 `1.3.10-pkx110` / `versionCode 135`。
+- `patch/test_hook_ddp.c` 23 项、`tests/simulate.sh` 197 项、`tests/test_hot_reload.sh` 22 项、`tests/test_audioinfo.py` 62 项、带 load_bias 的 `patch/run_hook_ddp.py` 全部通过；README、docs 同步。
+
 ## PKX110 1.3.9-pkx110（2026-12-27，修复 E-AC3 解码崩溃：重构 hook 挂点与状态初始化）
 
 - 修复 1.3.8 开启 E-AC3 外放补偿后 E-AC3 解码直接崩溃：废弃“在 `0x2ad470` 把 `bl AProcessor::process@plt` 换成 hook、由 hook 手工搬第 9 个栈参数再调用原函数”的前置接管写法；改为保留原 `bl` 调用不动，把紧随其后的 `cbnz w0, 0x2ad8a4`（`0x2ad474`）换成 `bl hook_entry`，只在原函数返回成功后调用 `ddp_body`，错误路径原样跳 `0x2ad8a4`，成功路径返回 `0x2ad478`，不再手工构造栈参数、不再重入原函数。

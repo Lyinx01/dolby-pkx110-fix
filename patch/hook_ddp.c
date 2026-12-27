@@ -35,9 +35,6 @@ extern LOCAL int log_print(int prio, const char *tag, const char *fmt, ...);
 #define MAX_CH     12
 #define MAX_SAMP   4096
 #define CTX_MAGIC  0x44445031u   /* 'DDP1' */
-#ifndef DDP_CTX_ADDR
-#define DDP_CTX_ADDR 0x2cc0c0u
-#endif
 
 struct ddp_ctx {
     uint32_t magic;          /* CTX_MAGIC：校验扩展 .bss 已初始化 */
@@ -52,6 +49,19 @@ struct ddp_ctx {
 };
 
 typedef char ddp_ctx_size_check[(sizeof(struct ddp_ctx) <= 0x3c0) ? 1 : -1];
+
+/*
+ * 状态区由 hook_ddp.ld 的 .bss.ctx 固定在原库 .bss 末尾 0x2cc0c0。
+ * 必须通过符号引用（编译器生成 adrp/add 页相对地址，自动带 load_bias），
+ * 不能写成整数常量强转：那样会生成 movz/movk 绝对地址 0x2cc0c0，
+ * 库在真机被加载到高地址（如 0x75f0131000）时会直接读 0x2cc0c0 触发 SIGSEGV。
+ */
+#ifdef DDP_CTX_ADDR
+#define DDP_CTX_PTR ((struct ddp_ctx *)DDP_CTX_ADDR)
+#else
+struct ddp_ctx ddp_ctx_mem LOCAL __attribute__((section(".bss.ctx"), used));
+#define DDP_CTX_PTR (&ddp_ctx_mem)
+#endif
 
 static int prop_is(const char *name, char c)
 {
@@ -205,7 +215,7 @@ static __attribute__((noinline, used)) void ddp_body(char *self)
     char *client = *(char **)(self + 0x158);
     if (!client)
         return;
-    struct ddp_ctx *ctx = (struct ddp_ctx *)DDP_CTX_ADDR;
+    struct ddp_ctx *ctx = DDP_CTX_PTR;
 
     /* 不假设扩展 .bss 一定被清零：magic 不对就整块清掉再启用 */
     if (ctx->magic != CTX_MAGIC) {

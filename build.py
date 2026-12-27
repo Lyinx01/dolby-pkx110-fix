@@ -65,7 +65,7 @@ AC4_ROOM = (0x2d24f8, '095b8492', '09229a92')   # mov x9, #-0x22d9 -> mov x9, #-
 DDPDEC = 'system/system_ext/lib64/dolbyaidl/libcodec2_soft_ddpdec_dolby.so'
 DDPDEC_SHA = 'a956f10412873a533192c97623a166cdb906a242030cd57ce38d37caaec550a1'
 DDP_HOOK = os.path.join(HERE, 'patch', 'out', 'hook_ddp.bin')
-DDP_HOOK_SHA = 'ea9dadf1a1f0d2edf8e13f9a70bbfeb5afff55673732ddf632a6d45dc48fd1a4'
+DDP_HOOK_SHA = 'cd56e4bc42fb1940ace18ef3c26c459ebbdaabfa26c4befe63ebde91ae7c296f'
 DDP_HOOK_AT = 0x2c0200      # 代码段末尾空白处（与 hook_ddp.ld 一致）
 DDP_CALL = (0x2ad474, '80210035', 0x2ad8a4)   # AProcessor::process 返回后的唯一一处 cbnz w0, 0x2ad8a4
 DDP_BSS_SEG, DDP_BSS_OLD, DDP_BSS_NEW = 0x2cc000, 0x90, 0x480
@@ -86,7 +86,7 @@ PATCHED = {  # 打完补丁后应有的校验值，见 patch/patch_libs.py
     patch_libs.AIDL: '4ea073f978f64c61e6cc0fad5ae16111c1eb905812cd291599a5c4a177dca5e9',    # 换设备时转告杜比音效核心
     patch_libs.DMSHAL: '53b86a55f9a43dd7fdf0cdf4441db5746d7e7102a2bba1e1b97f74fe8b320e04',  # 解码器问设备时，答案从 HIDL 管理服务取；空间音频在处理双声道时不加环绕
     AC4DEC: '41144818e64deae1fba833a4c6fb93fcdf2b96609604ad0eff66e558383ff6d4',  # AC4 调自己的初始化函数；支持 5.1 及 7.1.4（12 声道对象渲染）；AC4_IMS 开关；仅对 IMS 生效的实时 Q28 Biquad 调音（debug.mio.dolby.ac4tune=1..3）
-    DDPDEC: '98a79ecbebc3bdd5ac0039963a154ecef292dd50392d1161c50f401ea5f02db7',  # E-AC3 外放空间音频：解码后加响度/音色补偿 + 虚拟低频（debug.mio.dolby.ddptune=0..3）
+    DDPDEC: '040835e76710da0586cf375d3bf5f2f1232fafe501812dde59f735aa53b576cf',  # E-AC3 外放空间音频：解码后加响度/音色补偿 + 虚拟低频（debug.mio.dolby.ddptune=0..3；状态区经 adrp 相对寻址，带 load_bias）
 }
 # 沿用已校验的上游库布局。PKX110 没有同名解码库，原有 /odm/etc/dolby 可容纳 DAX 配置。
 # 用 build_app.py 生成的版本（加了“通知显示音频信息”），签名是 app/sign 里的。

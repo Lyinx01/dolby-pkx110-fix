@@ -3,6 +3,9 @@ SECTIONS
 {
     . = 0x2c0200;
     .text : { *(.text.entry) *(.text .text.*) . = ALIGN(4); *(.rodata.str*) *(.rodata .rodata.*) . = ALIGN(4); }
+    /* 原库 .bss 扩展区里的状态结构：只占地址，不产生文件内容，也不进 .bin */
+    . = 0x2cc0c0;
+    .bss.ctx (NOLOAD) : { *(.bss.ctx) }
     /DISCARD/ : { *(.comment) *(.note .note.*) *(.eh_frame .eh_frame_hdr) *(.data .data.* .bss .bss.*) }
 }
 log_print = 0x2be170;

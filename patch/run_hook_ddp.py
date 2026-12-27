@@ -13,6 +13,9 @@ IN_ZIP = 'system/system_ext/lib64/libcodec2_soft_ddpdec_dolby.so'
 AT = 0x2c0200
 ERR = 0x2ad8a4
 MAGIC = 0x44445031
+# 真机上库被 mmap 到高地址（tombstone 实测 base = PC 0x75f015d2b4 - 0x2c02b4）；
+# 仿真必须带非零 load_bias，否则会漏掉“整数常量绝对寻址 0x2cc0c0”这类在真机必崩的 bug。
+BIAS = 0x75f0131000
 zpath = sys.argv[1] if len(sys.argv) > 1 else max(glob.glob(os.path.join(ROOT, 'dist', '*.zip')), key=os.path.getmtime)
 LIB = zipfile.ZipFile(zpath).read(IN_ZIP)
 ORIG = zipfile.ZipFile(SRC).read(IN_SRC)
@@ -23,12 +26,12 @@ assert struct.unpack_from('<I', ORIG, 0x2ad474)[0] == 0x35002180, '原库 0x2ad4
 word = struct.unpack_from('<I', LIB, 0x2ad474)[0]
 assert word >> 26 == 0x25 and 0x2ad474 + ((word & 0x3ffffff) << 2) == AT, '调用点后 cbnz 没改成 bl hook'
 print('检查', os.path.basename(zpath), '里的 E-AC3 解码器', hashlib.sha256(LIB).hexdigest()[:16])
-code = a64sim.load(hook, AT)
+code = a64sim.load(hook, AT + BIAS)
 
-CTX = 0x2cc0c0
-SELF = 0x200000
-CLIENT = 0x201000
-PCM = 0x202000
+CTX = 0x2cc0c0 + BIAS
+SELF = 0x200000 + BIAS
+CLIENT = 0x201000 + BIAS
+PCM = 0x202000 + BIAS
 
 props = {'debug.mio.dolby.spat': b'3', 'debug.mio.dolby.ddptune': b'2'}
 
@@ -55,7 +58,7 @@ def orig_error(s):
     err_seen.append((s.x[0] & 0xffffffff, s.sp))
     return 0
 
-stubs = {0x2c0100: prop_get, 0x2be170: log_print, ERR: orig_error}
+stubs = {0x2c0100 + BIAS: prop_get, 0x2be170 + BIAS: log_print, ERR + BIAS: orig_error}
 
 def ctx_dirty():
     return bytes([0xA5]) * 0x200
@@ -64,7 +67,7 @@ def run_case(spat, tune, ch, ns, samples, w0=0, dirty=True):
     props['debug.mio.dolby.spat'] = spat.encode()
     props['debug.mio.dolby.ddptune'] = tune.encode()
     s = a64sim.Cpu(code, stubs)
-    s.put(AT, hook)
+    s.put(AT + BIAS, hook)
     s.put(CTX, ctx_dirty() if dirty else bytes(0x200))
     s.put(SELF, bytes(0x200))
     s.put(CLIENT, bytes(0x100))
@@ -77,7 +80,7 @@ def run_case(spat, tune, ch, ns, samples, w0=0, dirty=True):
     s.x[20] = SELF
     s.sp = 0x7fff0000
     err_seen.clear(); logs.clear()
-    s.run(AT)
+    s.run(AT + BIAS)
     out = bytes(s.rd(PCM + i, 1) for i in range(len(samples)))
     magic = s.rd(CTX, 4)
     mode = s.rd(CTX+4, 4)
@@ -130,13 +133,13 @@ print('ch6 tune=3: LFE untouched, fronts changed, steps', s.steps)
 
 # 切档立即生效并打日志；非法档位按 0 处理（不碰状态区）
 s = a64sim.Cpu(code, stubs)
-s.put(AT, hook); s.put(CTX, bytes(0x200)); s.put(SELF, bytes(0x200)); s.put(CLIENT, bytes(0x100))
+s.put(AT + BIAS, hook); s.put(CTX, bytes(0x200)); s.put(SELF, bytes(0x200)); s.put(CLIENT, bytes(0x100))
 s.wr(SELF+0x158, CLIENT, 8); s.wr(CLIENT+0x20, PCM, 8); s.wr(CLIENT+0x4c, 1, 4); s.wr(CLIENT+0x40, 1, 4)
 s.put(PCM, struct.pack('<h', 1000))
 props['debug.mio.dolby.spat'] = b'3'; props['debug.mio.dolby.ddptune'] = b'2'
 def step(s, w0):
     s.x[0] = w0; s.x[20] = SELF; s.sp = 0x7fff0000
-    s.run(AT)
+    s.run(AT + BIAS)
     return s.rd(CTX, 4), s.rd(CTX+4, 4), s.rd(CTX+8, 4)
 logs.clear()
 mode0, mode, active = step(s, 0); assert (mode0, mode, active) == (MAGIC, 2, 1), (hex(mode0), mode, active)
@@ -157,4 +160,4 @@ out, *_ , s = run_case('3', '2', 13, 1, small)
 assert out == small
 out, *_ , s = run_case('3', '2', 2, 4097, small)
 assert out == small
-print('a64sim hook_ddp OK')
+print('a64sim hook_ddp OK (load_bias 0x%x)' % BIAS)

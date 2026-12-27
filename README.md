@@ -6,7 +6,7 @@
 
 本仓库适配 **PKX110_17.0.2.300(CN01) · Android 17（SDK 37）· KernelSU（支持 initrc）· Hybrid Mount 6.2.6+ / NoMount 2.3.1+**。基于科比原模块和 Andrea-lyz 的 PJZ110 v1.3.3。 [上游源码](https://github.com/Andrea-lyz/dolby-pjz110-fix/tree/v1.3.3)
 
-模块 ID 为 `dolby_pkx110_fix`，当前版本 `1.3.9-pkx110`（`versionCode 134`）。适配保留原厂 OPLUS 空间音频库和 Dolby Vision 配置，仅向原厂音效 XML 增加杜比 DAP。
+模块 ID 为 `dolby_pkx110_fix`，当前版本 `1.3.10-pkx110`（`versionCode 135`）。适配保留原厂 OPLUS 空间音频库和 Dolby Vision 配置，仅向原厂音效 XML 增加杜比 DAP。
 
 Git 源码树保存补丁、脚本和测试。Release ZIP 含模块运行时所需的杜比和 OEM 文件，版权归原作者及厂商所有。复现构建使用科比原模块底包及对应 ROM 的文件。 [原模块底包](https://github.com/Andrea-lyz/dolby-pjz110-fix/releases/tag/upstream-base)
 
@@ -35,7 +35,7 @@ Git 源码树保存补丁、脚本和测试。Release ZIP 含模块运行时所�
    - 播放中切换耳机/扬声器自动在 7.1.4 与双声道间热切换；支持 `debug.mio.dolby.ac4mc` 动态控制（开机由 `config.conf` 的 `AC4_MC` 控制）。
    - 没有对象的 AC-4（如 QQ音乐、Amazon Music 的 IMS 预渲染双耳立体声）：第一帧解完看 OAMD，只有前左右两个床时由 `config.conf` 的 `AC4_IMS`（默认 `0`）决定这首怎么交（从第一帧起定下，不中途切换，避免播放器炸音）——`0` 只交 2 声道，原样送出杜比做好的双耳声，不做二次虚拟化；`1` 交 12 声道、左右放在前左右，由手机空间音频渲染成两只前方虚拟音箱（转头有效）。
    - **AC-4 IMS 实时内置调音**（`config.conf` 的 `AC4_TUNE`，默认 `2`）：仅对没有对象的 AC-4（IMS）生效，不影响有对象的 7.1.4 A-JOC；在软限幅前对左右声道施加完全一致的 48 kHz 双级 Q28 整数 Biquad EQ（`0` 关 / `1` 清澈均衡 +6 dB / `2` 贴近杜比动态 EQ +7.5 dB / `3` 高响厚实 +9 dB），补偿 Atmos `-18 LUFS` 响度与绕过杜比 DAP 的低频/去闷差异，100% 保持原双耳 ILD/ITD 声像。`AC4_IMS` 与 `AC4_TUNE` 均可在杜比 App「高级」页实时切换（并同步持久化到 `config.conf`）。
-   - **E-AC3 扬声器空间音频外放补偿**（`patch/hook_ddp.c`，`config.conf` 的 `DDP_TUNE`，默认 `2`）：仅在扬声器正在处理空间音频（`debug.mio.dolby.spat=3`）时生效，不影响耳机模式与 `spat!=3`；在 E-AC3 解码后的最终 PCM 上做同源 48 kHz Q28 双级 Biquad 响度/音色补偿，并把前左右（多声道再加一半 LFE）经 110 Hz 低通、软削波和 90–650 Hz 带通生成虚拟低频谐波混回前左右，最后软限幅；LFE 原样保留。档位 `0` 关 / `1` 清澈 / `2` 贴近杜比 / `3` 高响厚实，每帧读取属性即时切档，切档或声道变化时重置滤波器；hook 挂在原 `AProcessor::process` 返回后的 `cbnz` 处，未生效（非 `spat=3` 或档位 0）时完全不碰状态区；杜比 App「高级」页可实时开关和切换并持久化到 `config.conf`。
+   - **E-AC3 扬声器空间音频外放补偿**（`patch/hook_ddp.c`，`config.conf` 的 `DDP_TUNE`，默认 `2`）：仅在扬声器正在处理空间音频（`debug.mio.dolby.spat=3`）时生效，不影响耳机模式与 `spat!=3`；在 E-AC3 解码后的最终 PCM 上做同源 48 kHz Q28 双级 Biquad 响度/音色补偿，并把前左右（多声道再加一半 LFE）经 110 Hz 低通、软削波和 90–650 Hz 带通生成虚拟低频谐波混回前左右，最后软限幅；LFE 原样保留。档位 `0` 关 / `1` 清澈 / `2` 贴近杜比 / `3` 高响厚实，每帧读取属性即时切档，切档或声道变化时重置滤波器；hook 挂在原 `AProcessor::process` 返回后的 `cbnz` 处，状态区经 `adr/adrp` 相对寻址（带 load_bias），未生效（非 `spat=3` 或档位 0）时完全不碰状态区；杜比 App「高级」页可实时开关和切换并持久化到 `config.conf`。
 2. **修复 AC-4 解码服务随机崩溃**（`build.py` / `AC4DEC_FIX`）
    - 修复 `libcodec2_soft_ac4dec_dolby.so` 误调 E-AC-3 同名符号 `initexecparams` / `displaybanner` 导致越界写坏内存的问题。
 3. **配合系统空间音频与 AC-3 / E-AC-3 支持**（`patch/nuplayer.S`、`patch/hook_dms.c`、`patch/hook.c`、`module/player.sh`、`module/spat.sh`）
