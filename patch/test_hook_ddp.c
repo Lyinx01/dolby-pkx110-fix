@@ -90,21 +90,21 @@ int main(void) {
     CHECK(any_nonzero, "stereo output non-silent");
     CHECK(g_ctx.magic == CTX_MAGIC, "stereo ctx valid");
 
-    // 6. 6-channel: LFE untouched, fronts changed
+    // 6. 6-channel: LFE no EQ but same -4dB trim, fronts processed
     dirty_ctx(); strcpy(prop_tune, "3");
-    for (int i = 0; i < 240; i++) for (int c = 0; c < 6; c++) pcm[i*6+c] = (c==3) ? (int16_t)((i & 1) ? 31000 : -31000) : (int16_t)(3000 * sin(2*M_PI*80*i/48000 + c*0.3));
+    for (int i = 0; i < 240; i++) for (int c = 0; c < 6; c++) pcm[i*6+c] = (c==3) ? (int16_t)((i & 1) ? 12000 : -12000) : (int16_t)(3000 * sin(2*M_PI*80*i/48000 + c*0.3));
     int16_t orig6[240*6]; memcpy(orig6, pcm, sizeof orig6);
     setup(self, client, pcm, 6, 240);
     ddp_body(self);
-    int lfe_diff = 0, front_diff = 0;
+    int lfe_bad = 0, front_diff = 0;
     for (int i = LIM_D - 1; i < 240; i++) {
-        for (int c = 0; c < 6; c++) {
-            if (c == 3) { if (pcm[i*6+c] != orig6[(i-(LIM_D-1))*6+c]) lfe_diff++; }
-            else if (c == 0) { if (pcm[i*6+c] != orig6[(i-(LIM_D-1))*6+c]) front_diff++; }
-        }
+        int ov = orig6[(i-(LIM_D-1))*6+3];
+        int expect = (ov * DDP_TRIM_Q12 + 2048) >> 12;
+        if (pcm[i*6+3] != expect) lfe_bad++;
+        if (pcm[i*6] != orig6[(i-(LIM_D-1))*6]) front_diff++;
     }
     CHECK(front_diff > 100, "6ch front processed");
-    CHECK(lfe_diff == 0, "6ch LFE untouched but delayed by lookahead");
+    CHECK(lfe_bad == 0, "6ch LFE skips EQ but gets -4dB trim (limiter unity)");
     int first_lfe_zero = 1;
     for (int i = 0; i < LIM_D - 1; i++) if (pcm[i*6+3] != 0) first_lfe_zero = 0;
     CHECK(first_lfe_zero, "lookahead ring starts with silence");
@@ -157,7 +157,7 @@ int main(void) {
         }
     }
     CHECK(flat == 0, "limiter prevents hard-clipped flat tops");
-    CHECK(lpeak <= 28200, "limiter peak held near 0.85FS");
+    CHECK(lpeak <= 24900, "limiter peak held near 0.75FS");
     CHECK(g_ctx.lim_g < LIM_ONE && g_ctx.lim_g > 0, "limiter gain reduced for loud input");
 
     // 11. 小信号默认不压：限幅增益回到 1.0 附近，EQ 增益完整生效
@@ -172,6 +172,46 @@ int main(void) {
     int qpeak = 0;
     for (int i = 0; i < 4096; i++) { int v = abs(pcm[i]); if (v > qpeak) qpeak = v; }
     CHECK(qpeak > 600, "quiet signal still receives EQ gain after -4dB trim");
+
+    // 12. 5.1 各声道同相大信号：单声道各自不超也要防空间音频向下混音相加超限
+    dirty_ctx(); strcpy(prop_tune, "2"); strcpy(prop_spat, "3");
+    const int LN6 = 4096;
+    for (int i = 0; i < LN6; i++) {
+        int16_t s = (int16_t)(20000 * sin(2 * M_PI * 120 * i / 48000));
+        for (int c = 0; c < 6; c++) pcm[6*i+c] = s;
+    }
+    setup(self, client, pcm, 6, LN6);
+    ddp_body(self);
+    int p6 = 0; double dpeak = 0;
+    for (int i = LIM_D; i < LN6; i++) {
+        int v[6];
+        for (int c = 0; c < 6; c++) { v[c] = pcm[6*i+c]; if (abs(v[c]) > p6) p6 = abs(v[c]); }
+        double dl = v[0] + 0.70710678 * v[2] + 0.70710678 * v[4] + v[3];
+        double dr = v[1] + 0.70710678 * v[2] + 0.70710678 * v[5] + v[3];
+        if (fabs(dl) > dpeak) dpeak = fabs(dl);
+        if (fabs(dr) > dpeak) dpeak = fabs(dr);
+    }
+    CHECK(p6 <= 24850, "5.1 per-channel peak bounded");
+    CHECK(dpeak <= 25100.0, "5.1 stereo downmix peak bounded");
+    CHECK(g_ctx.lim_g < LIM_ONE, "5.1 limiter engaged");
+
+    // 13. 满幅 60Hz 低频连续压限：释放够慢，增益不跟着低频周期大幅抖动
+    dirty_ctx(); strcpy(prop_tune, "3"); strcpy(prop_spat, "3");
+    int16_t mono[2] = {0, 0};
+    setup(self, client, mono, 2, 1);
+    int gmin = LIM_ONE, gmax = 0;
+    for (int i = 0; i < 2400; i++) {
+        int16_t s = (int16_t)(32767 * sin(2 * M_PI * 60 * i / 48000));
+        mono[0] = s; mono[1] = s;
+        ddp_body(self);
+        if (i >= 1200) {
+            if (g_ctx.lim_g < gmin) gmin = g_ctx.lim_g;
+            if (g_ctx.lim_g > gmax) gmax = g_ctx.lim_g;
+        }
+    }
+    printf("low-freq limiter gain ripple: %d (g %d..%d)\n", gmax - gmin, gmin, gmax);
+    CHECK(g_ctx.lim_g < LIM_ONE, "loud 60Hz engages limiter");
+    CHECK(gmax - gmin < 500, "hold+slow release keeps bass limiter gain steady");
 done:
     printf("%d/%d passed\n", total - fails, total);
     return fails ? 1 : 0;

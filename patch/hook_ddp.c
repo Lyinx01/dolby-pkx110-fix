@@ -2,13 +2,13 @@
  * E-AC3 外放空间音频补偿（libcodec2_soft_ddpdec_dolby.so）：
  *   系统空间音频用扬声器处理（debug.mio.dolby.spat=3）时，E-AC3 的 PCM 会走
  *   SPATIALIZER 线程，不再经过杜比 DAP 音效；这里在解码器输出端补上：
- *     - 与 AC4_TUNE 同源的响度/音色补偿（+6/7.5/9 dB、低架、560 Hz 去闷、软限幅）；
+ *     - 与 AC4_TUNE 同源的响度/音色补偿（+6/7.5/9 dB、低架、560 Hz 去闷，限幅前再整体 -4 dB）；
  *     - 虚拟低频：取前左右 + LFE 的低频，软削波后整流产生 2/3 次谐波，
  *       90 Hz 高通去掉原低频/直流，650 Hz 低通去毛刺，再混回前左右；
  *     - 只处理 E-AC3 解码器最终 PCM，不影响耳机空间音频和普通扬声器 DAP 路径。
  *   debug.mio.dolby.ddptune=0 关闭，1 清澈，2 贴近杜比（默认），3 高响厚实；
- *   每帧重读，切换无需重启。多声道时跳过 LFE 的均衡（保留原 LFE），
- *   其余声道同增益/同滤波，前左右加相同谐波以保持定位。
+ *   每帧重读，切换无需重启。多声道时 LFE 不做均衡/虚拟低频，但同样参加
+ *   -4 dB 回调和前瞻限幅；5.1/7.1 会按近似向下混音合算左右峰值，防止声道相加超限。
  *
  * 1.3.9 改动：
  *   - 不再接管 AProcessor::process 调用（原先前置 hook 要手工搬第 9 个栈参数并
@@ -36,7 +36,8 @@ extern LOCAL int log_print(int prio, const char *tag, const char *fmt, ...);
 #define MAX_SAMP   4096
 #define CTX_MAGIC  0x44445031u   /* 'DDP1' */
 #define LIM_D      24            /* 0.5 ms 前瞻/延迟（48 kHz） */
-#define LIM_MAX    27853         /* 峰值门限 0.85 FS，留 ~1.4 dB 余量避免破音 */
+#define LIM_HOLD   1440          /* 30 ms 峰值保持：低频连续压限时增益不随波形来回抖动 */
+#define LIM_MAX    24576         /* 峰值门限 0.75 FS（-2.5 dBFS）：多声道下混/真峰值再留 2.5 dB 余量 */
 #define LIM_ONE    65536         /* Q16 增益 1.0 */
 #define DDP_TRIM_Q12 2584        /* 响度总增益统一压低 4.0 dB（2584/4096 = 0.631）；三档同比例保留音色/档位差 */
 
@@ -45,7 +46,8 @@ struct ddp_ctx {
     uint32_t tune_mode;      /* 0 关闭 / 1 清澈 / 2 贴近杜比 / 3 高响厚实 */
     uint32_t active;         /* 滤波器状态是否对应当前这首 */
     uint32_t last_ch;
-    uint32_t pad[4];
+    uint32_t pad[3];
+    int32_t  lim_hold;       /* 限幅保持计数（样本） */
     int64_t  eq_z[MAX_CH][2][2];
     int64_t  vb_lp_z[2];     /* 110 Hz 低通，取低频基波 */
     int64_t  vb_hp_z[2];     /* 90 Hz 高通，去整流后的直流与次低频 */
@@ -200,6 +202,7 @@ static void process_pcm(struct ddp_ctx *ctx, int16_t *pcm, uint32_t ns, uint32_t
             src = clamp16(src + (in[lfe] >> 1));
         int64_t y = bq_run(ctx->vb_lp_z, vb_lp_bq, (int64_t)src * 4096);
         int32_t b = clamp16((int32_t)(y >> 12));
+        int32_t bn = iabs32(b);
         int32_t d = soft_limit((int32_t)(((int64_t)b * drive) >> 8));
         int32_t rect = d < 0 ? -d : d;
         y = bq_run(ctx->vb_hp_z, vb_hp_bq, (int64_t)rect * 4096);
@@ -207,28 +210,47 @@ static void process_pcm(struct ddp_ctx *ctx, int16_t *pcm, uint32_t ns, uint32_t
         y = bq_run(ctx->vb_lp2_z, vb_lp2_bq, (int64_t)h * 4096);
         int32_t h2 = clamp16((int32_t)(y >> 12));
         int32_t add = (int32_t)(((int64_t)h2 * mix) >> 8);
+        /* 低音基波越强，注入按比例收一点（满幅约减半）：低频多的片子不要把限幅器长期压到底，
+           否则会听成低频调制/破音；小信号时虚拟低频量与原来相同 */
+        int32_t vg = 256 - (bn >> 8);
+        if (vg < 128) vg = 128;
+        add = (int32_t)(((int64_t)add * vg) >> 8);
         if (ch > 0) ov[0] += add;
         if (ch > 1) ov[1] += add;
 
         /* 2b) E-AC3 这边 EQ 的响度增益偏高（原为 AC-4 IMS 安静信号设计），
-           统一压低 4 dB；只缩非 LFE，虚拟低频也同比缩放，三档相对关系不变 */
-        for (uint32_t c = 0; c < ch; c++) {
-            if ((int)c == lfe)
-                continue;
+           统一压低 4 dB；LFE 同样回调（但不参与上面的均衡/虚拟低频），
+           避免 LFE 相对主声道高出 4 dB 在空间音频下混时顶爆；三档相对关系不变 */
+        for (uint32_t c = 0; c < ch; c++)
             ov[c] = (int32_t)(((int64_t)ov[c] * DDP_TRIM_Q12 + 2048) >> 12);
-        }
 
         /* 3) 前瞻限幅：环形缓冲延迟 LIM_D-1 个样本，取整段窗口峰值算目标增益；
-           增益比峰值输出提前约 0.5 ms 下落（快起），峰值过后约 21 ms 平滑恢复（慢放），
-           用增益包络代替对波形直接削顶，避免持续破音 */
+           5.1/7.1 再按杜比向下混音近似（L/R + 0.707*(C/Ls/Rs) + LFE + 0.5*(Lb/Rb)）
+           检测合成后的左右峰值，防止每个声道都没超、混回扬声器左右时相加超限；
+           LFE 也参与检测和增益缩放（不做 EQ，只是不再漏在限幅外）。
+           增益比峰值输出提前约 0.5 ms 快压，峰值过后约 170 ms 慢放，
+           不放得那么快是为了低频大信号时增益不跟着 60/120 Hz 抖动（听感发破） */
         int idx = ctx->lim_idx;
         int32_t pk = 0;
         for (uint32_t c = 0; c < ch; c++) {
             ctx->lim_buf[idx][c] = ov[c];
-            if ((int)c != lfe) {
-                int32_t a = iabs32(ov[c]);
-                if (a > pk) pk = a;
+            int32_t a = iabs32(ov[c]);
+            if (a > pk) pk = a;
+        }
+        if (ch >= 6) {
+            int32_t lf = lfe >= 0 ? ov[lfe] : 0;
+            int64_t dl = (int64_t)ov[0] * 256 + (int64_t)ov[2] * 181 +
+                         (int64_t)ov[4] * 181 + (int64_t)lf * 256;
+            int64_t dr = (int64_t)ov[1] * 256 + (int64_t)ov[2] * 181 +
+                         (int64_t)ov[5] * 181 + (int64_t)lf * 256;
+            if (ch >= 8) {
+                dl += (int64_t)ov[6] * 128;
+                dr += (int64_t)ov[7] * 128;
             }
+            dl = dl < 0 ? -dl : dl;
+            dr = dr < 0 ? -dr : dr;
+            int32_t dm = (int32_t)((dl > dr ? dl : dr) >> 8);
+            if (dm > pk) pk = dm;
         }
         ctx->lim_pk[idx] = pk;
         if (++idx >= LIM_D) idx = 0;
@@ -246,19 +268,21 @@ static void process_pcm(struct ddp_ctx *ctx, int16_t *pcm, uint32_t ns, uint32_t
         if (tgt < g) {
             g -= (g - tgt + 3) >> 2;     /* 约 4 样本时间常数；23 样本前瞻内压到目标 */
             if (g < tgt) g = tgt;
+            ctx->lim_hold = LIM_HOLD;
         } else if (g < LIM_ONE) {
-            g += (LIM_ONE - g + 1023) >> 10;
-            if (g > LIM_ONE) g = LIM_ONE;
+            if (ctx->lim_hold > 0) {
+                ctx->lim_hold--;
+            } else {
+                g += (LIM_ONE - g + 8191) >> 13;   /* 约 170 ms 释放，避免低频增益抖动 */
+                if (g > LIM_ONE) g = LIM_ONE;
+            }
         }
         ctx->lim_g = g;
 
-        /* 4) 输出缓冲里最老的样本（约 0.5 ms 延迟）；LFE 原样不缩放 */
+        /* 4) 输出缓冲里最老的样本（约 0.5 ms 延迟）；全声道统一乘限幅增益 */
         for (uint32_t c = 0; c < ch; c++) {
             int32_t v = ctx->lim_buf[idx][c];
-            if ((int)c == lfe)
-                frame[c] = (int16_t)v;
-            else
-                frame[c] = (int16_t)clamp16((int32_t)(((int64_t)v * g) >> 16));
+            frame[c] = (int16_t)clamp16((int32_t)(((int64_t)v * g) >> 16));
         }
     }
 }

@@ -112,15 +112,15 @@ assert len(logs) >= 2, ('logs', len(logs))
 assert out != pcm1, 'processed'
 vals = struct.unpack('<%dh' % N, out)
 peak = max(abs(v) for v in vals)
-assert peak <= 28000, peak
+assert peak <= 25000, peak
 print('spatial tune=2 ch1: changed, peak', peak, 'logs', len(logs), 'steps', s.steps)
 
-# LFE 满幅应原样保留
+# LFE 不做 EQ，但和主声道一样吃 -4 dB 回调并进入限幅（避免下混时相对主声道高 4 dB 顶爆）
 N2 = 240
 samps = []
 for i in range(N2):
     for c in range(6):
-        v = 31000 if c == 3 else int(3000*math.sin(2*math.pi*80*i/48000))
+        v = (12000 if (i & 1) else -12000) if c == 3 else int(1000*math.sin(2*math.pi*80*i/48000))
         samps.append(struct.pack('<h', v))
 pcm6 = b''.join(samps)
 out, magic, mode, active, ctx, s = run_case('3', '3', 6, N2, pcm6)
@@ -131,10 +131,32 @@ for i in range(N2):
         assert new_lfe == 0, ('LFE initial delay should be silent', i, new_lfe)
     else:
         orig_lfe = struct.unpack_from('<h', pcm6, ((i-LAG)*6+3)*2)[0]
-        assert orig_lfe == new_lfe, ('LFE changed', i, orig_lfe, new_lfe)
+        exp = (orig_lfe * 2584 + 2048) >> 12
+        assert new_lfe == exp, ('LFE should be trimmed but not EQd', i, orig_lfe, new_lfe, exp)
 front_changed = any(out[i*12:(i*12+4)] != pcm6[(i-LAG)*12:(i-LAG)*12+4] for i in range(LAG, N2))
 assert front_changed
-print('ch6 tune=3: LFE untouched, fronts changed, steps', s.steps)
+print('ch6 tune=3: LFE trim/no-EQ, fronts changed, steps', s.steps)
+
+# 5.1 同相大信号：机器码路径也验证左右下混合成峰值被压到 0.75FS 附近
+N3 = 240
+samps = []
+for i in range(N3):
+    v = int(20000*math.sin(2*math.pi*120*i/48000))
+    for c in range(6):
+        samps.append(struct.pack('<h', v))
+pcm5 = b''.join(samps)
+out, magic, mode, active, ctx, s = run_case('3', '2', 6, N3, pcm5)
+vals = [struct.unpack_from('<h', out, i*2)[0] for i in range(N3*6)]
+p6 = 0; dpeak = 0.0
+for i in range(LAG, N3):
+    v = vals[i*6:(i+1)*6]
+    p6 = max(p6, max(abs(x) for x in v))
+    dl = v[0] + 0.70710678*v[2] + 0.70710678*v[4] + v[3]
+    dr = v[1] + 0.70710678*v[2] + 0.70710678*v[5] + v[3]
+    dpeak = max(dpeak, abs(dl), abs(dr))
+assert p6 <= 25000, p6
+assert dpeak <= 25200.0, dpeak
+print('ch6 loud downmix: per-ch', p6, 'L/R', round(dpeak), 'steps', s.steps)
 
 # 切档立即生效并打日志；非法档位按 0 处理（不碰状态区）
 s = a64sim.Cpu(code, stubs)
