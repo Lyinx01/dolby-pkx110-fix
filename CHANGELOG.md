@@ -1,5 +1,12 @@
 # 更新修复日志
 
+## PKX110 1.3.15-pkx110（2026-12-29，修复蓝牙耳机下 Apple Music 空间音频无声）
+
+- 用户反馈连蓝牙耳机播放 Apple Music 空间音频没有声音，关掉空间音频（变回普通立体声）就正常。分析 `bugreport-PKX110-AP3A.240617.008-2026-12-29-12-44-49.zip`：Apple Music 通过 `c2.dolby.eac3.decoder.eac3-joc` 解 E-AC-3 JOC（源 5.1 / 6 声道，768 kbps），在 App 内开启空间音频时创建 `channelMask=0x2d63f`（7.1.4，12 声道）的 AudioTrack；此时系统空间音频实际没开（`debug.mio.dolby.spat=0`，audio policy `Spatializer mLevel: NONE`、`isSpatializerEnabled:false (routing dependent)`、`Num Active Tracks: 0`、Apple Music 查询 `isEnabled` 全是 false）。ColorOS 仍把 12 声道音轨送进 `AudioOut_ED`（`type 7 (SPATIALIZER)`）输出线程，该线程的音频补丁仍连在扬声器 `0x2 AUDIO_DEVICE_OUT_SPEAKER`；蓝牙 A2DP（`AudioOut_10D`，`0x80 BLUETOOTH_A2DP`）没有活跃音轨（`activeTracks:0`），播放事件显示 12 声道 track 的 output device 是 SPEAKER 且 `deviceVolume=0`，所以完全无声；换成 2 声道 track 时立即走 A2DP 出声。
+- 修复（`patch/hook_ddp.c` / `hook_ddp.ld` / `build.py`）：在 `libcodec2_soft_ddpdec_dolby.so` 的 `DdpDynamicConfig` 虚表 +0x80 槽（原函数 `0x2a8410`，只读 `[x0,#0x14]` 返回播放器请求的 `raw.max-channel-count`）把 RELATIVE 加数改到新入口 `0x2c0c00`（`patch/out/hook_ddp_chan.bin`，108 B，零重定位，放入 `.text.chan` 独立段）；入口发现设备不是 HDMI（0x400）且 `debug.mio.dolby.spat` 不是 1/2/3（未开/属性缺失）时把最大输出声道压到 2，让 Dolby EAC-3-JOC 解码器自己向下混成双声道走普通 A2DP 混音器；系统空间音频开着（`spat=1/2/3`）时保持原厂 12 声道空间音频路径不变，HDMI 也不受影响。
+- 重编 `patch/out/hook_ddp.bin`（1948 B，sha256 `7a484206...111fc65`）和 `patch/out/hook_ddp_chan.bin`（108 B，sha256 `9e95a9ca...18d405`），更新 `build.py` 的 `DDP_HOOK_SHA` / `DDP_CHAN_SHA` / vtable 槽补丁；补丁库哈希 `a61a479c...18e8ea2`。`module.prop` 升至 `1.3.15-pkx110` / `versionCode 140`。杜比 App/APK 未改。
+- 测试：`patch/test_hook_ddp.c` 43 项通过（ASan+UBSan，新增 spat=0/1/2/3/缺失、5.1/12 声道、HDMI、NULL 断言）；`patch/run_hook_ddp.py` 带真机 `load_bias=0x75f0131000` 的仿真通过（新增 vtable 槽值与声道门限断言，`s.put` 同时加载主 hook 的字符串常量）；`tests/simulate.sh`、`tests/test_hot_reload.sh`、`tests/test_audioinfo.py` 通过。
+
 ## PKX110 1.3.14-pkx110（2026-12-28，修复多声道/LFE 场景 E-AC3 残余破音）
 
 - 用户反馈开启 E-AC3 外放补偿后有些场景仍破音。补齐 1.3.11/1.3.12 限幅漏掉的三块：① 5.1/7.1 各声道都在门限内，但空间音频扬声器把多声道混回左右时相加超限；② LFE 既不做均衡也不参与 -4 dB 回调和限幅，相对主声道高 4 dB 且可单独顶爆；③ 满幅低频下 21 ms 释放使限幅增益跟着 60/120 Hz 波形抖动，产生调制失真。

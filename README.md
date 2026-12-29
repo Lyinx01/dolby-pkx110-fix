@@ -6,7 +6,7 @@
 
 本仓库适配 **PKX110_17.0.2.300(CN01) · Android 17（SDK 37）· KernelSU（支持 initrc）· Hybrid Mount 6.2.6+ / NoMount 2.3.1+**。基于科比原模块和 Andrea-lyz 的 PJZ110 v1.3.3。 [上游源码](https://github.com/Andrea-lyz/dolby-pjz110-fix/tree/v1.3.3)
 
-模块 ID 为 `dolby_pkx110_fix`，当前版本 `1.3.14-pkx110`（`versionCode 139`）。适配保留原厂 OPLUS 空间音频库和 Dolby Vision 配置，仅向原厂音效 XML 增加杜比 DAP。
+模块 ID 为 `dolby_pkx110_fix`，当前版本 `1.3.15-pkx110`（`versionCode 140`）。适配保留原厂 OPLUS 空间音频库和 Dolby Vision 配置，仅向原厂音效 XML 增加杜比 DAP。
 
 Git 源码树保存补丁、脚本和测试。Release ZIP 含模块运行时所需的杜比和 OEM 文件，版权归原作者及厂商所有。复现构建使用科比原模块底包及对应 ROM 的文件。 [原模块底包](https://github.com/Andrea-lyz/dolby-pjz110-fix/releases/tag/upstream-base)
 
@@ -40,6 +40,7 @@ Git 源码树保存补丁、脚本和测试。Release ZIP 含模块运行时所�
    - 修复 `libcodec2_soft_ac4dec_dolby.so` 误调 E-AC-3 同名符号 `initexecparams` / `displaybanner` 导致越界写坏内存的问题。
 3. **配合系统空间音频与 AC-3 / E-AC-3 支持**（`patch/nuplayer.S`、`patch/hook_dms.c`、`patch/hook.c`、`module/player.sh`、`module/spat.sh`）
    - 耳机空间音频开启时，多声道 E-AC-3 以 12 声道输出给 Spatializer；空间音频正在处理时解码器自动停用自身虚拟环绕，避免双重环绕。
+   - 1.3.15 起 E-AC-3-JOC 仅在 `debug.mio.dolby.spat` 为 1/2/3 时保留多声道；空间音频没开（`spat=0` 或属性缺失）时在解码器最大输出声道虚表槽把 12 声道压成 2 声道（HDMI 除外），避免 ColorOS 把 Apple Music 空间音频的 12 声道音轨送进只连扬声器的 SPATIALIZER 线程导致蓝牙耳机无声。
    - 蓝牙设备切换时同步通知杜比音效核心与解码器。
 4. **Hybrid Mount 与开机保护**（`module/`）
    - KernelSU initrc 在开机早期只读挂载 VINTF 清单，Hybrid Mount 挂载普通模块文件。如 OverlayFS 覆盖了清单的父目录，启动前检查会从已验证的只读副本恢复清单。

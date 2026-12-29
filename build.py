@@ -65,9 +65,14 @@ AC4_ROOM = (0x2d24f8, '095b8492', '09229a92')   # mov x9, #-0x22d9 -> mov x9, #-
 DDPDEC = 'system/system_ext/lib64/dolbyaidl/libcodec2_soft_ddpdec_dolby.so'
 DDPDEC_SHA = 'a956f10412873a533192c97623a166cdb906a242030cd57ce38d37caaec550a1'
 DDP_HOOK = os.path.join(HERE, 'patch', 'out', 'hook_ddp.bin')
-DDP_HOOK_SHA = 'e230dfaaea11e674a457fc697caacfa1e799bc79adaca6eb90437c7c99574a04'
+DDP_HOOK_SHA = '7a484206c490cb252d6e941d3c724c3f91610b0cb0795e8eff95e1d28111fc65'
+DDP_CHAN = os.path.join(HERE, 'patch', 'out', 'hook_ddp_chan.bin')
+DDP_CHAN_SHA = '9e95a9caf301b2e0f595df62c2f9ec834b0900d1322cab88d40fd8b1d218d405'
 DDP_HOOK_AT = 0x2c0200      # 代码段末尾空白处（与 hook_ddp.ld 一致）
 DDP_CALL = (0x2ad474, '80210035', 0x2ad8a4)   # AProcessor::process 返回后的唯一一处 cbnz w0, 0x2ad8a4
+DDP_CHAN_AT = 0x2c0c00      # hook_ddp.ld 里 .ddpchan 的固定入口：DdpDynamicConfig 最大输出声道门限
+DDP_CHAN_SLOT = 0x2c8a28    # DdpDynamicConfig vtable +0x80（getMaxOutChannelCount，原 0x2a8410）
+DDP_CHAN_ORIG = 0x2a8410
 DDP_BSS_SEG, DDP_BSS_OLD, DDP_BSS_NEW = 0x2cc000, 0x90, 0x1000
 DDP_BSS_SEC, DDP_BSS_SEC_OLD, DDP_BSS_SEC_NEW = 0x2cc080, 0x10, 0xf80   # 末尾放 struct ddp_ctx（0x2cc0c0 起，含限幅前瞻缓冲）
 # 原库的客户端只按 2 声道留了地方，多声道时会写坏内存（实测 8 声道时解码服务因“栈被破坏”崩溃）：
@@ -86,7 +91,7 @@ PATCHED = {  # 打完补丁后应有的校验值，见 patch/patch_libs.py
     patch_libs.AIDL: '4ea073f978f64c61e6cc0fad5ae16111c1eb905812cd291599a5c4a177dca5e9',    # 换设备时转告杜比音效核心
     patch_libs.DMSHAL: '53b86a55f9a43dd7fdf0cdf4441db5746d7e7102a2bba1e1b97f74fe8b320e04',  # 解码器问设备时，答案从 HIDL 管理服务取；空间音频在处理双声道时不加环绕
     AC4DEC: '41144818e64deae1fba833a4c6fb93fcdf2b96609604ad0eff66e558383ff6d4',  # AC4 调自己的初始化函数；支持 5.1 及 7.1.4（12 声道对象渲染）；AC4_IMS 开关；仅对 IMS 生效的实时 Q28 Biquad 调音（debug.mio.dolby.ac4tune=1..3）
-    DDPDEC: 'd5f2eb7e9fe52bf7a8d706abd53dd4a45b236d6d4c251908fb1187c587b97765',  # E-AC3 外放空间音频：解码后加响度/音色补偿 + 虚拟低频（debug.mio.dolby.ddptune=0..3；状态区经 adrp 相对寻址，带 load_bias）
+    DDPDEC: 'a61a479c0bce691978d31dce27ff70c77acdb4d586ad1399666b4e29f18e8ea2',  # E-AC3 外放空间音频：解码后加响度/音色补偿 + 虚拟低频；空间音频未开时最大输出声道压到 2，避免 12 声道音轨落到只连扬声器的 SPATIALIZER 线程导致蓝牙无声
 }
 # 沿用已校验的上游库布局。PKX110 没有同名解码库，原有 /odm/etc/dolby 可容纳 DAX 配置。
 # 用 build_app.py 生成的版本（加了“通知显示音频信息”），签名是 app/sign 里的。
@@ -213,6 +218,12 @@ def fix_ddpdec(lib):
     hook = open(DDP_HOOK, 'rb').read()
     assert sha(hook) == DDP_HOOK_SHA, '补丁代码和审过的版本不同'
     patch_libs.put_code(b, DDP_HOOK_AT, hook)
+    chan = open(DDP_CHAN, 'rb').read()
+    assert sha(chan) == DDP_CHAN_SHA, 'E-AC3 声道门限代码和审过的版本不同'
+    patch_libs.put_code(b, DDP_CHAN_AT, chan)
+    slot = off(DDP_CHAN_SLOT)
+    assert struct.unpack_from('<Q', b, slot)[0] == DDP_CHAN_ORIG, hex(DDP_CHAN_SLOT)
+    struct.pack_into('<Q', b, slot, DDP_CHAN_AT)
     seg = [p for p in patch_libs.phdrs(b) if p['type'] == 1 and p['va'] == DDP_BSS_SEG]
     assert len(seg) == 1 and seg[0]['fsz'] == 0x80 and seg[0]['msz'] == DDP_BSS_OLD, 'E-AC3 变量段布局变了'
     struct.pack_into('<Q', b, seg[0]['at'] + 0x28, DDP_BSS_NEW)

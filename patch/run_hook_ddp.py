@@ -11,6 +11,8 @@ SRC = os.path.join(ROOT, '一加13官方c17103杜比全景+解码器_KSU_1.zip')
 IN_SRC = 'system/system_ext/lib64/dolbyaidl/libcodec2_soft_ddpdec_dolby.so'
 IN_ZIP = 'system/system_ext/lib64/libcodec2_soft_ddpdec_dolby.so'
 AT = 0x2c0200
+CHAN_AT = 0x2c0c00
+CHAN_SLOT = 0x2c8a28
 ERR = 0x2ad8a4
 MAGIC = 0x44445031
 # 主循环前瞻/限幅环形缓冲延迟 LIM_D-1 = 23 个样本（约 0.48 ms）
@@ -22,8 +24,10 @@ zpath = sys.argv[1] if len(sys.argv) > 1 else max(glob.glob(os.path.join(ROOT, '
 LIB = zipfile.ZipFile(zpath).read(IN_ZIP)
 ORIG = zipfile.ZipFile(SRC).read(IN_SRC)
 hook = open(os.path.join(HERE, 'out', 'hook_ddp.bin'), 'rb').read()
+hook_chan = open(os.path.join(HERE, 'out', 'hook_ddp_chan.bin'), 'rb').read()
 assert hashlib.sha256(ORIG).hexdigest() == 'a956f10412873a533192c97623a166cdb906a242030cd57ce38d37caaec550a1'
 assert LIB[AT:AT + len(hook)] == hook, '库里的代码和编译结果不同'
+assert LIB[CHAN_AT:CHAN_AT + len(hook_chan)] == hook_chan, '库里的声道门限代码和编译结果不同'
 assert struct.unpack_from('<I', ORIG, 0x2ad474)[0] == 0x35002180, '原库 0x2ad474 不是 cbnz w0, 0x2ad8a4'
 word = struct.unpack_from('<I', LIB, 0x2ad474)[0]
 assert word >> 26 == 0x25 and 0x2ad474 + ((word & 0x3ffffff) << 2) == AT, '调用点后 cbnz 没改成 bl hook'
@@ -187,4 +191,26 @@ out, *_ , s = run_case('3', '2', 13, 1, small)
 assert out == small
 out, *_ , s = run_case('3', '2', 2, 4097, small)
 assert out == small
+# 1.3.15：DdpDynamicConfig 的最大输出声道虚表槽被改成 0x2c0c00 的“空间音频未开就限 2 声道”入口
+assert struct.unpack_from('<Q', LIB, CHAN_SLOT)[0] == CHAN_AT, 'vtable 最大输出声道槽没改到 ddp_chan_limit'
+CFG = 0x203000 + BIAS
+code_chan = a64sim.load(hook_chan, CHAN_AT + BIAS)
+def run_chan(spat, dev, mx):
+    props['debug.mio.dolby.spat'] = spat.encode()
+    s = a64sim.Cpu(code_chan, stubs)
+    s.put(AT + BIAS, hook)            # 字符串常量仍放在主 hook 的 rodata 里
+    s.put(CHAN_AT + BIAS, hook_chan)
+    s.put(CFG, bytes(0x20))
+    s.wr(CFG + 0xc, dev, 4)
+    s.wr(CFG + 0x14, mx, 4)
+    s.x[0] = CFG; s.x[30] = 0; s.sp = 0x7fff0000
+    s.run(CHAN_AT + BIAS)
+    return s.x[0] & 0xffffffff
+assert run_chan('0', 0x80, 12) == 2, 'spat=0 必须把 12 声道压成 2 声道'
+assert run_chan('0', 0x80, 6) == 2, 'spat=0 5.1 也压成 2 声道'
+assert run_chan('0', 0x80, 2) == 2
+for sp in ('1', '2', '3'):
+    assert run_chan(sp, 0x80, 12) == 12, ('spat=' + sp + ' 保持多声道')
+assert run_chan('', 0x80, 12) == 2, '属性缺失按空间音频未开处理'
+assert run_chan('0', 0x400, 12) == 12, 'HDMI 不受门限影响'
 print('a64sim hook_ddp OK (load_bias 0x%x)' % BIAS)

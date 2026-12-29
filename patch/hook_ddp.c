@@ -287,6 +287,32 @@ static void process_pcm(struct ddp_ctx *ctx, int16_t *pcm, uint32_t ns, uint32_t
     }
 }
 
+/*
+ * 1.3.15：E-AC3-JOC 默认会按播放器请求的 raw.max-channel-count=12 输出 7.1.4。
+ * 系统空间音频没开（debug.mio.dolby.spat=0）时，ColorOS 仍把 12 声道音轨塞进
+ * SPATIALIZER 输出线程，而该线程的音频补丁还连着扬声器；蓝牙 A2DP 已连接时
+ * 扬声器被静音，Apple Music 空间音频就完全没声（bugreport 2026-12-29 12:44）。
+ * 这里挂在 DdpDynamicConfig::getMaxOutChannelCount 虚表槽（原函数 0x2a8410，
+ * 只读 [x0,#0x14]）：spat 不是 1/2/3（即空间音频没开/状态缺失）且设备不是
+ * HDMI 时把最大输出声道压到 2，让解码器自己做立体声下混，走普通 A2DP 混音器。
+ * 放在 0x2c0c00 的独立入口，由 build.py 改 vtable 槽的 RELATIVE 加数指过来。
+ */
+__attribute__((noinline, used, section(".ddpchan"))) LOCAL int ddp_chan_limit(void *cfg)
+{
+    if (!cfg)
+        return 2;
+    int32_t max_ch = *(int32_t *)((char *)cfg + 0x14);
+    int32_t dev = *(int32_t *)((char *)cfg + 0x0c);
+    if (max_ch > 2 && dev != 0x400) {
+        char v[92];
+        int n = sys_prop_get("debug.mio.dolby.spat", v);
+        int spatial_on = n >= 1 && (v[0] == '1' || v[0] == '2' || v[0] == '3');
+        if (!spatial_on)
+            return 2;
+    }
+    return max_ch;
+}
+
 static __attribute__((noinline, used)) void ddp_body(char *self)
 {
     /* 先判断属性和开关：不生效时连状态区都不碰，普通 E-AC3 解码完全不受影响 */

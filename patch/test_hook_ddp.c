@@ -212,6 +212,33 @@ int main(void) {
     printf("low-freq limiter gain ripple: %d (g %d..%d)\n", gmax - gmin, gmin, gmax);
     CHECK(g_ctx.lim_g < LIM_ONE, "loud 60Hz engages limiter");
     CHECK(gmax - gmin < 500, "hold+slow release keeps bass limiter gain steady");
+    // 14. 最大输出声道门限：空间音频没开时 E-AC3-JOC 只能交 2 声道，避免蓝牙下掉进只连扬声器的 SPATIALIZER 线程
+    {
+        char cfg[0x20];
+        memset(cfg, 0, sizeof cfg);
+        *(int32_t *)(cfg + 0x0c) = 0x80;   // 蓝牙 A2DP
+        *(int32_t *)(cfg + 0x14) = 12;     // 原厂 7.1.4
+        strcpy(prop_spat, "0");
+        CHECK(ddp_chan_limit(cfg) == 2, "spat=0 limits 12ch E-AC3 to stereo");
+        strcpy(prop_spat, "1");
+        CHECK(ddp_chan_limit(cfg) == 12, "spat=1 keeps multichannel");
+        strcpy(prop_spat, "2");
+        CHECK(ddp_chan_limit(cfg) == 12, "spat=2 keeps multichannel for headphone spatial");
+        strcpy(prop_spat, "3");
+        CHECK(ddp_chan_limit(cfg) == 12, "spat=3 keeps multichannel for speaker spatial");
+        prop_spat[0] = 0;
+        CHECK(ddp_chan_limit(cfg) == 2, "missing spat limits to stereo");
+        strcpy(prop_spat, "0");
+        *(int32_t *)(cfg + 0x14) = 6;
+        CHECK(ddp_chan_limit(cfg) == 2, "spat=0 limits 5.1 to stereo too");
+        *(int32_t *)(cfg + 0x14) = 2;
+        CHECK(ddp_chan_limit(cfg) == 2, "stereo stays stereo");
+        *(int32_t *)(cfg + 0x14) = 12;
+        *(int32_t *)(cfg + 0x0c) = 0x400;  // HDMI 保留原厂多声道
+        CHECK(ddp_chan_limit(cfg) == 12, "HDMI is never limited");
+        CHECK(ddp_chan_limit(NULL) == 2, "NULL config safely returns stereo");
+    }
+
 done:
     printf("%d/%d passed\n", total - fails, total);
     return fails ? 1 : 0;

@@ -24,6 +24,10 @@ for h in hook hook_dms hook_ac4 hook_ddp; do
   echo "$h 剩余重定位：$("$B/llvm-readelf$EXE" -r out/$h.elf | grep -c R_AARCH64 || true)"
   "$B/llvm-readelf$EXE" -SW out/$h.elf | grep -E '\.(text|data|bss|rodata|got)' || true
   sha256sum out/$h.bin; stat -c '%s 字节' out/$h.bin
+  if [ "$h" = hook_ddp ]; then
+    "$B/llvm-objcopy$EXE" -O binary --only-section=.text.chan out/$h.elf out/${h}_chan.bin
+    sha256sum out/${h}_chan.bin; stat -c '%s 字节' out/${h}_chan.bin
+  fi
 done
 "$B/clang$EXE" --target=aarch64-linux-android30 -c nuplayer.S -o out/nuplayer.o
 "$B/ld.lld$EXE" -T nuplayer.ld -nostdlib -static --no-dynamic-linker out/nuplayer.o -o out/nuplayer.elf
